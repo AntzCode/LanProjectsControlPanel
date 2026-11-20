@@ -67,7 +67,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 | `./dev logs <site>` | Follow a site's logs (runs its `logs` command, default `./dev logs`) |
 | `./dev logs <site> --list \| --source ID [-e PATTERN] [-v PATTERN] [-i]` | Its log sources (`./dev config.logs`): list them, or print one, filtered like `grep -E` / `grep -v`, until Ctrl-C |
 | `./dev logview <site> [--source ID]` | Open its logs in the log viewer window (needs GTK 3 for Python) |
-| `./dev open <site> [--app A] [--list]` | Open it: runs its `./dev launch [--app=A]`, or opens its URL when it has no launchers. `--list` shows its launchers |
+| `./dev open <site> [--app A] [--item I] [--list]` | Open it: runs its `./dev launch [--app=A] [--item=I]`, or opens its URL when it has no launchers. `--item` picks an entry of a menu launcher. `--list` shows its launchers and their menu items |
 | `./dev add <name> <dir> [options]` | Register a project: `--bind auto\|lan\|IP`, `--port N`, `--host H`, `--no-proxy`, `--url U`, `--up CMD`, `--down CMD` |
 | `./dev rm <name>` | Unregister (does not stop it) |
 | `./dev proxy up\|down\|reload\|status` | Control the proxy directly |
@@ -113,6 +113,12 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
   `web` icon for its URL. The icons work while the project runs (dimmed otherwise) and are right-aligned, so
   every row's last icon sits against the CPU figure. The list is read again when the project's `./dev` changes; `./dev open <name> --list`
   shows each launcher's class.
+
+  A launcher with `"type": "menu"` and `"items": [{"id": ..., "title": ...}]` is a menu button (a small
+  triangle marks its icon): a click lists the items, and the chosen one runs `./dev open <name> --app <app>
+  --item <id>`, which runs the project's `./dev launch --app=<app> --item=<id>`. Item ids are lowercase letters,
+  digits, dots, dashes and underscores. A version without menus draws it as a plain button that runs
+  `./dev launch --app=<app>`, so the project should open something sensible without `--item`.
 - **Logs icon**: a project that lists log sources with `./dev config.logs` gets one more teal icon after its
   launchers, which opens the log viewer (below). It works while the project is stopped, since log files can
   still be read.

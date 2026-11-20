@@ -284,9 +284,11 @@ def _panic(monitor: Monitor) -> tuple[str, str | None]:
 
 # --------------------------------------------------------------------------- launch buttons
 
-def launch(name: str, app: str | None) -> tuple[bool, str]:
-    """Run `./dev open <name> [--app <app>]` (the same code path as the command line). -> (ok, message)."""
-    cmd = [sys.executable, str(REPO / "dev"), "open", name] + (["--app", app] if app is not None else [])
+def launch(name: str, app: str | None, item: str | None = None) -> tuple[bool, str]:
+    """Run `./dev open <name> [--app <app>] [--item <item>]` (the same code path as the command line).
+    -> (ok, message)."""
+    cmd = [sys.executable, str(REPO / "dev"), "open", name] + (["--app", app] if app is not None else []) + (
+        ["--item", item] if item is not None else [])
     # Files, not pipes: a browser started in the background may keep inherited pipes open long after the
     # launch itself has finished.
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:

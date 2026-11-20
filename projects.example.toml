@@ -17,6 +17,7 @@ dir = "~/Projects/GitHub/AntzCode/NaNPhone"
 # bind = "auto"                       # auto (from address_range), "lan" (this machine's LAN address), or an IP
 # port = 80                           # its web port on that address: what the proxy forwards to
 # host = "nan.localhost"              # the name the proxy serves
+# hosts = ["*.nan.localhost"]         # more names sent to the same address: a wildcard serves every subdomain
 # proxy = true
 # url = "..."                         # shown by ls and open instead of the derived URL
 # up = "./dev up --bind={bind}"       # {bind} {host} {url} {name} are filled in

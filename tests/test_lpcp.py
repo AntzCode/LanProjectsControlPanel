@@ -41,6 +41,23 @@ class Registry(unittest.TestCase):
         self.assertEqual((st.bind, st.proxy, st.url), ("lan", False, "https://dev.scripturetips.com"))
         self.assertEqual(reg.settings["bind"], "127.0.0.1")
 
+    def test_extra_hosts(self):
+        """`hosts` are more names for the proxy to send to the project: a wildcard serves its subdomains."""
+        reg = lpcp.parse_registry('[projects.s]\ndir="/x"\nhosts=["*.s.localhost","other.localhost"]')
+        self.assertEqual(reg.projects["s"].hosts, ("*.s.localhost", "other.localhost"))
+        self.assertEqual(lpcp.parse_registry('[projects.s]\ndir="/x"').projects["s"].hosts, ())
+        for bad in ('"a"', '[1]', '["*"]', '["a b"]', '["*.*.a"]', '["https://a"]'):
+            with self.subTest(bad=bad), self.assertRaises(lpcp.LpcpError):
+                lpcp.parse_registry(f'[projects.s]\ndir="/x"\nhosts={bad}')
+
+    def test_extra_hosts_are_proxied(self):
+        from unittest import mock
+        reg = lpcp.parse_registry('[projects.s]\ndir="/x"\nhosts=["*.s.localhost"]')
+        with mock.patch.object(lpcp, "project_address", lambda *a, **k: "127.0.0.9"), \
+                mock.patch.object(lpcp, "listening", lambda *a: True):
+            self.assertEqual(lpcp.active_sites(reg, {}),
+                             [("s.localhost", "127.0.0.9:80"), ("*.s.localhost", "127.0.0.9:80")])
+
     def test_rejects_bad_input(self):
         bad = [
             '[projects.Bad_Name]\ndir="/x"',
@@ -268,6 +285,41 @@ class Launchers(unittest.TestCase):
             self.assertEqual((p.dir / "launched").read_text(), "launch|https://dev.example.test\n")
             with self.assertRaises(lpcp.LpcpError):
                 lpcp.launch(p, reg, "nope")
+
+    MENU = ('[{"app":"sites","title":"Open a site","type":"menu","items":'
+            '[{"id":"a-example-com","title":"a.example.com"},{"id":"b","title":" b "}]}]')
+
+    def test_menu(self):
+        """A "menu" launcher lists items; any other type is a plain button."""
+        (menu,) = lpcp.parse_launchers(self.MENU)
+        self.assertEqual(menu.items, (("a-example-com", "a.example.com"), ("b", "b")))
+        (plain,) = lpcp.parse_launchers('[{"app":"x","title":"X","type":"button"}]')
+        self.assertEqual(plain.items, ())
+        # A type this lpcp doesn't know (a newer project) is a plain button, not an error.
+        (newer,) = lpcp.parse_launchers('[{"app":"x","title":"X","type":"tabs","items":[1]}]')
+        self.assertEqual(newer.items, ())
+
+    def test_menu_rejects(self):
+        for items in ('', ',"items":[]', ',"items":"a"', ',"items":[{"title":"T"}]',
+                      ',"items":[{"id":"A","title":"T"}]', ',"items":[{"id":"a"}]',
+                      ',"items":[{"id":"a","title":"T"},{"id":"a","title":"U"}]'):
+            with self.subTest(items=items), self.assertRaises(lpcp.LpcpError):
+                lpcp.parse_launchers('[{"app":"x","title":"X","type":"menu"%s}]' % items)
+
+    def test_launch_item(self):
+        from unittest import mock
+        p = self.project('case "$1" in\n'
+                         '  config.launchers) echo \'' + self.MENU + '\' ;;\n'
+                         '  launch) echo "$*" > launched ;;\n'
+                         'esac\n')
+        reg = lpcp.Registry(projects={"st": p})
+        with mock.patch.object(lpcp, "load_addresses", lambda: {}):
+            self.assertEqual(lpcp.launch(p, reg, "sites", "b"), 0)
+            self.assertEqual((p.dir / "launched").read_text(), "launch --app=sites --item=b\n")
+            with self.assertRaises(lpcp.LpcpError):
+                lpcp.launch(p, reg, "sites", "nope")
+            with self.assertRaises(lpcp.LpcpError):
+                lpcp.launch(p, reg, None, "nope")      # the default launcher is the menu here, with no such item
 
     def test_launch_builtin_opens_the_url(self):
         from unittest import mock

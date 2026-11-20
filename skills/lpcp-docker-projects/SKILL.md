@@ -184,9 +184,16 @@ icon runs `./dev launch --app=<app>` there, with the `LPCP_*` variables set as f
 
   Don't invent class names: an unknown one is drawn as a `tool` and `./dev open <name> --list` flags it.
   Leave `class` out for ordinary web pages.
+- `type` (optional, default a plain button): `"menu"` makes a menu button, with `"items": [{"id":"a","title":"A"}]`
+  (at least one; `id` is lowercase letters, digits, `.`, `-`, `_`). Use it when one project serves several
+  things to open, such as one site per subdomain. A click lists the items and runs
+  `./dev launch --app=<app> --item=<id>`. An lpcp without menus runs `./dev launch --app=<app>` alone, so
+  that must open something sensible. A project that serves subdomains registers them with
+  `hosts = ["*.<name>.localhost"]` in projects.toml (one label per subdomain: a wildcard covers one level).
 - At least one entry. **The first is the default**, the one plain `./dev launch` opens.
 
-**`./dev launch [--app=NAME]`** (also `--app NAME`) opens that launcher, or the first one without `--app`.
+**`./dev launch [--app=NAME] [--item=ID]`** (also `--app NAME`) opens that launcher, or the first one without `--app`.
+`--item` names an entry of a menu launcher; an unknown one exits 2 and names the valid ones.
 - The URL is `$LPCP_URL` plus the launcher's path when `LPCP_URL` is set; otherwise it is the URL plain
   `./dev up` prints.
 - It prints the URL, then opens it with `xdg-open` (Linux) or `open` (macOS), detached. With neither

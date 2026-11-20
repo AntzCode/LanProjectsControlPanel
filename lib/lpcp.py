@@ -29,6 +29,8 @@ from pathlib import Path
 import lpcp_logs
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")   # a name, or *.name for its subdomains
+ITEM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")                       # a menu launcher's item id
 DEFAULTS = {
     "domain": "localhost",      # proxied sites are <name>.<domain>
     "https": True,              # serve https (Caddy's local CA); false = plain http
@@ -44,7 +46,7 @@ DEFAULTS = {
 REMOVED_SETTINGS = {
     "port_range": "projects now get an address instead of a port; use address_range (see projects.example.toml)",
 }
-PROJECT_KEYS = {"dir", "host", "bind", "port", "proxy", "url", "up", "down", "logs"}
+PROJECT_KEYS = {"dir", "host", "hosts", "bind", "port", "proxy", "url", "up", "down", "logs"}
 
 
 class LpcpError(Exception):
@@ -63,6 +65,7 @@ class Project:
     name: str
     dir: Path
     host: str
+    hosts: tuple[str, ...] = ()  # more names the proxy sends to the same address ("*.shop.localhost" for subdomains)
     bind: str = "auto"          # "auto" (an address from address_range), "lan", or an IPv4 address
     port: int = 80              # its web port on that address: what the proxy forwards to and `up` waits for
     proxy: bool = True          # serve `host` through the proxy
@@ -130,10 +133,14 @@ def parse_registry(text: str) -> Registry:
             raise LpcpError(f"{where}: port must be a number from 1 to 65535")
         if not isinstance(p.get("proxy", True), bool):
             raise LpcpError(f"{where}: proxy must be true or false")
+        hosts = p.get("hosts", [])
+        if not (isinstance(hosts, list) and all(isinstance(h, str) and HOST_RE.match(h) for h in hosts)):
+            raise LpcpError(f"{where}: hosts must be a list of names, e.g. [\"*.{name}.{settings['domain']}\"]")
         reg.projects[name] = Project(
             name=name,
             dir=Path(p["dir"]).expanduser(),
             host=p.get("host", f"{name}.{settings['domain']}"),
+            hosts=tuple(hosts),
             bind=check_bind(p.get("bind", "auto"), where),
             port=port,
             proxy=p.get("proxy", True),
@@ -282,7 +289,9 @@ def project_env(project: Project, ip: str, settings: dict) -> dict[str, str]:
 # --------------------------------------------------------------------------- launchers
 #
 # A project lists the ways to open it with `./dev config.launchers`: a JSON list of {"app": ..., "title": ...},
-# the first being the default. `./dev launch --app=<app>` opens one. A project without them (no ./dev, or a ./dev
+# the first being the default. `./dev launch --app=<app>` opens one. An entry with `"type": "menu"` and a list of
+# `"items": [{"id": ..., "title": ...}]` is a menu: the panel shows the items, and a chosen one runs
+# `./dev launch --app=<app> --item=<id>`. A project without them (no ./dev, or a ./dev
 # with no config commands) gets lpcp's own: open its URL.
 
 LAUNCHER_TIMEOUT = 5    # seconds: config.* is meant to answer at once, without docker
@@ -300,6 +309,7 @@ class Launcher:
     builtin: bool = False   # lpcp's own "open its URL": the project has no launchers
     kind: str = DEFAULT_LAUNCHER_CLASS   # its "class": one of LAUNCHER_CLASSES (the icon)
     viewer: bool = False    # lpcp's own log viewer: the project lists log sources (`./dev config.logs`)
+    items: tuple[tuple[str, str], ...] = ()   # a menu launcher's (id, title) entries; empty: a plain button
 
 
 def parse_launchers(text: str) -> list[Launcher]:
@@ -328,8 +338,32 @@ def parse_launchers(text: str) -> list[Launcher]:
         if not (isinstance(kind, str) and NAME_RE.match(kind)):
             raise LpcpError(f"config.launchers entry {n}: class must be lowercase letters, digits and dashes "
                             f"(one of {', '.join(LAUNCHER_CLASSES)})")
-        out.append(Launcher(app, title.strip(), kind=kind))
+        out.append(Launcher(app, title.strip(), kind=kind, items=parse_menu_items(item, n)))
     return out
+
+
+def parse_menu_items(item: dict, n: int) -> tuple[tuple[str, str], ...]:
+    """The (id, title) entries of a `"type": "menu"` launcher. Any other type is a plain button (and one an
+    older lpcp doesn't know is drawn as one too), so a newer project never errors."""
+    if item.get("type", "button") != "menu":
+        return ()
+    entries = item.get("items")
+    if not (isinstance(entries, list) and entries):
+        raise LpcpError(f"config.launchers entry {n} is a menu with no items")
+    out, seen = [], set()
+    for entry in entries:
+        ident = entry.get("id") if isinstance(entry, dict) else None
+        title = entry.get("title") if isinstance(entry, dict) else None
+        if not (isinstance(ident, str) and ITEM_RE.match(ident)):
+            raise LpcpError(f"config.launchers entry {n}: a menu item's id must be lowercase letters, digits, "
+                            f"dots, dashes and underscores")
+        if not isinstance(title, str) or not title.strip():
+            raise LpcpError(f"config.launchers entry {n}: menu item {ident!r} has no title")
+        if ident in seen:
+            raise LpcpError(f"config.launchers entry {n} lists menu item {ident!r} twice")
+        seen.add(ident)
+        out.append((ident, title.strip()))
+    return tuple(out)
 
 
 def builtin_launcher(project: Project, settings: dict, ip: str | None) -> Launcher:
@@ -402,9 +436,10 @@ def open_url(url: str) -> None:
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def launch(project: Project, reg: Registry, app: str | None = None) -> int:
+def launch(project: Project, reg: Registry, app: str | None = None, item: str | None = None) -> int:
     """Open one of the project's launchers (the first without `app`): `./dev launch [--app=<app>]` in the
-    project, with the LPCP_* variables set; or, when it has none, open its URL."""
+    project, with the LPCP_* variables set; or, when it has none, open its URL. `item` is one entry of a menu
+    launcher (see parse_menu_items)."""
     ip = project_address(project, reg, load_addresses(), assign=False)
     launchers = project_launchers(project, reg.settings, ip)
     if launchers[0].builtin:
@@ -418,8 +453,15 @@ def launch(project: Project, reg: Registry, app: str | None = None) -> int:
     if app is not None and app not in {lch.app for lch in launchers}:
         names = ", ".join(lch.app or "(default)" for lch in launchers)
         raise LpcpError(f"{project.name} has no app {app!r}; choose from: {names}")
+    if item is not None:
+        chosen = next(lch for lch in launchers if lch.app == app) if app is not None else launchers[0]
+        if item not in {ident for ident, _ in chosen.items}:
+            choices = ", ".join(ident for ident, _ in chosen.items) or "it is not a menu"
+            raise LpcpError(f"{project.name} app {chosen.app or '(default)'!r} has no item {item!r}; choose from: "
+                            f"{choices}")
     env = {**os.environ, **project_env(project, ip or "", reg.settings)}
-    cmd = ["./dev", "launch"] + ([f"--app={app}"] if app is not None else [])
+    cmd = ["./dev", "launch"] + ([f"--app={app}"] if app is not None else []) + (
+        [f"--item={item}"] if item is not None else [])
     return subprocess.run(cmd, cwd=project.dir, env=env, stdin=subprocess.DEVNULL).returncode
 
 
@@ -548,7 +590,7 @@ def active_sites(reg: Registry, addresses: dict[str, str], include: set[str] = f
         except LpcpError:
             continue
         if ip and (p.name in include or listening(p.port, ip)):
-            sites.append((p.host, f"{ip}:{p.port}"))
+            sites += [(host, f"{ip}:{p.port}") for host in (p.host, *p.hosts)]
     return sites
 
 
@@ -747,8 +789,10 @@ def cmd_open(reg: Registry, args) -> int:
         for lch in launchers:
             note = "" if lch.kind in LAUNCHER_CLASSES else f"  (unknown class {lch.kind!r}: shown as a tool)"
             print(f"{(lch.app or '(default)').ljust(width)}  {lch.kind.ljust(kind_width)}  {lch.title}{note}")
+            for ident, title in lch.items:
+                print(f"{' ' * width}    --item {ident}  {title}")
         return 0
-    return launch(p, reg, args.app)
+    return launch(p, reg, args.app, args.item)
 
 
 def cmd_add(reg: Registry, args) -> int:
@@ -882,6 +926,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("open", help="open a site: its default launcher (its ./dev launch), or its URL")
     p.add_argument("site")
     p.add_argument("--app", help="which of its launchers to open (see --list)")
+    p.add_argument("--item", help="which entry of that launcher's menu to open (see --list)")
     p.add_argument("--list", action="store_true", help="list its launchers (its ./dev config.launchers)")
     p = sub.add_parser("add", help="register a project")
     p.add_argument("name")

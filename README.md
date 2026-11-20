@@ -75,6 +75,10 @@ They can't collide, because they were never in the same place.
   | 🟡 | `config` | settings or an admin area |
   | ⚪ | `tool` | a shell or any other dev tool |
 
+- **Menu buttons for projects that serve many things.** A launcher of type `menu` (a small triangle on its icon)
+  lists its items when clicked, and opens the one you pick: one project previewing a dozen static sites, each
+  on its own subdomain, takes one button instead of twelve. Register the subdomains with
+  `hosts = ["*.<name>.localhost"]` and the proxy serves them all.
 - **One log viewer for every project.** A project lists its log files and streams (`./dev config.logs`), and a
   logs icon opens them in one window: filter with a regular expression, find, pause, follow, switch source.
 - **Live CPU and memory** for each project, summed over all of its containers.

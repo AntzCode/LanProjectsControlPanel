@@ -114,9 +114,10 @@ GLYPHS = {"web": _glyph_web, "mail": _glyph_mail, "db": _glyph_db, "logs": _glyp
           "config": _glyph_config, "tool": _glyph_tool}
 
 
-def paint_launcher(cr, kind: str, size: float, alpha: float = 1.0, hover: bool = False) -> None:
+def paint_launcher(cr, kind: str, size: float, alpha: float = 1.0, hover: bool = False, menu: bool = False) -> None:
     """Draw a launcher's icon, `size` px across, on a cairo context at its top left corner. An unknown class
-    is drawn as a tool. `hover` lightens the badge."""
+    is drawn as a tool. `hover` lightens the badge; `menu` adds a small white triangle at the bottom right
+    on a dark disc, which says the click opens a menu."""
     kind = kind if kind in GLYPHS else "tool"
     r, g, b = LAUNCHER_COLORS[kind]
     if hover:
@@ -135,6 +136,17 @@ def paint_launcher(cr, kind: str, size: float, alpha: float = 1.0, hover: bool =
     GLYPHS[kind](cr)
     cr.stroke()
     cr.restore()
+    if menu:
+        cx, cy, d = size * 0.78, size * 0.78, size * 0.22
+        cr.set_source_rgba(0.12, 0.12, 0.12, alpha)
+        cr.arc(cx, cy, d * 1.15, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgba(1, 1, 1, alpha)
+        cr.move_to(cx - d * 0.7, cy - d * 0.35)
+        cr.line_to(cx + d * 0.7, cy - d * 0.35)
+        cr.line_to(cx, cy + d * 0.55)
+        cr.close_path()
+        cr.fill()
 
 
 SIDES = {0: "left", 1: "right", 2: "top", 3: "bottom"}   # Gtk.PositionType, as the tray reports the panel's side
@@ -345,7 +357,7 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
 
         def __init__(self, launcher):
             super().__init__()
-            self.kind, self.hover = launcher.kind, False
+            self.kind, self.hover, self.menu = launcher.kind, False, bool(launcher.items)
             self.set_relief(Gtk.ReliefStyle.NONE)
             self.set_focus_on_click(False)
             self.get_style_context().add_class("lpcp-launch")
@@ -365,7 +377,8 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
 
         def draw(self, area, cr):
             paint_launcher(cr, self.kind, min(area.get_allocated_width(), area.get_allocated_height()),
-                           alpha=1.0 if self.get_sensitive() else 0.3, hover=self.hover and self.get_sensitive())
+                           alpha=1.0 if self.get_sensitive() else 0.3, hover=self.hover and self.get_sensitive(),
+                           menu=self.menu)
 
     class ProjectRow(Gtk.ListBoxRow):
         def __init__(self, panel, name):
@@ -403,7 +416,7 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 self.launch_buttons = []
                 for launcher in launchers:
                     button = LaunchIcon(launcher)
-                    button.connect("clicked", lambda b, lch=launcher: self.panel.launch(self.name, lch))
+                    button.connect("clicked", lambda b, lch=launcher: self.clicked(b, lch))
                     self.launch_box.pack_start(button, False, False, 0)
                     self.launch_buttons.append(button)
                 self.launch_box.show_all()
@@ -415,6 +428,19 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 if error and launcher.builtin:
                     tip += f"\nIts own launchers can't be read: {error}"
                 button.set_tooltip_text(tip)
+
+        def clicked(self, button, launcher) -> None:
+            """A launch icon: run it, or for a menu launcher show its items and run the chosen one."""
+            if not launcher.items:
+                self.panel.launch(self.name, launcher)
+                return
+            menu = Gtk.Menu()
+            for ident, title in launcher.items:
+                entry = Gtk.MenuItem(label=title)
+                entry.connect("activate", lambda e, i=ident: self.panel.launch(self.name, launcher, i))
+                menu.append(entry)
+            menu.show_all()
+            menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
 
         def update(self, row: mon.Row, busy: str | None, stats: bool) -> None:
             self.set_launchers(row.launchers, row.state == "green" and not busy, row.launcher_error)
@@ -683,14 +709,14 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 self.rows[name].update(row, row.action, False)
                 self.start_pulse()
 
-        def launch(self, name: str, launcher) -> None:
-            """A launch icon: run its launcher off the UI thread. Success needs no message (the browser opens); a
-            failure is a notification."""
+        def launch(self, name: str, launcher, item: str | None = None) -> None:
+            """A launch icon, or an item of a menu launcher: run it off the UI thread. Success needs no message
+            (the browser opens); a failure is a notification."""
             def work():
                 if launcher.viewer:
                     ok, message = mon.open_logs(name)
                 else:
-                    ok, message = mon.launch(name, None if launcher.builtin else launcher.app)
+                    ok, message = mon.launch(name, None if launcher.builtin else launcher.app, item)
                 if not ok:
                     GLib.idle_add(self.notify, message, "lpcp-launch")
             threading.Thread(target=work, daemon=True).start()
