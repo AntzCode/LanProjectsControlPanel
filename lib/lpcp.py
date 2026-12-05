@@ -813,6 +813,22 @@ def cmd_add(reg: Registry, args) -> int:
     return 0
 
 
+def cmd_new(reg: Registry, args) -> int:
+    import lpcp_new as new  # it imports this module
+    stack = new.Stack(php=args.php, mysql=None if args.no_mysql else args.mysql,
+                      phpmyadmin=not (args.no_phpmyadmin or args.no_mysql), docroot=args.docroot)
+    made = new.create(args.name, args.dir, stack, register=not args.no_register)
+    print(f"created {stack.summary()} in {made.directory}")
+    for rel in made.written:
+        print(f"  {rel}")
+    if made.registered:
+        print(f"registered {made.name}: {made.url}")
+        print(f"start it with: ./dev up {made.name}")
+    else:
+        print(f"start it with: cd {made.directory} && ./dev up")
+    return 0
+
+
 def cmd_rm(reg: Registry, args) -> int:
     path = registry_path()
     path.write_text(remove_project(path.read_text(encoding="utf-8"), args.name), encoding="utf-8")
@@ -940,6 +956,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--up", help="start command; {bind} {host} {url} {name} are filled in "
                    "(default './dev up --bind={bind}')")
     p.add_argument("--down", help="stop command (default './dev down')")
+    p = sub.add_parser("new", help="create a project (PHP + Apache, MySQL, phpMyAdmin) in a folder and register it")
+    p.add_argument("name", help="its subdomain: served at <name>.localhost")
+    p.add_argument("dir", help="the project folder (created if missing; must not have a compose file, ./dev or docker/)")
+    import lpcp_new as new
+    p.add_argument("--php", choices=new.PHP_VERSIONS, default=new.DEFAULT_PHP,
+                   help=f"PHP version (default {new.DEFAULT_PHP})")
+    p.add_argument("--mysql", choices=new.MYSQL_VERSIONS, default=new.DEFAULT_MYSQL,
+                   help=f"MySQL version (default {new.DEFAULT_MYSQL})")
+    p.add_argument("--no-mysql", action="store_true", help="no database (and so no phpMyAdmin)")
+    p.add_argument("--no-phpmyadmin", action="store_true", help="leave out phpMyAdmin")
+    p.add_argument("--docroot", default="public", help="the web root inside the project folder (default public)")
+    p.add_argument("--no-register", action="store_true", help="only write the files; don't register it")
     p = sub.add_parser("rm", help="unregister a project")
     p.add_argument("name")
     p = sub.add_parser("proxy", help="control the proxy")
@@ -954,7 +982,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"up": cmd_up, "down": cmd_down, "restart": cmd_restart, "ls": cmd_ls, "logs": cmd_logs,
-            "logview": cmd_logview, "open": cmd_open, "add": cmd_add, "rm": cmd_rm, "proxy": cmd_proxy, "trust": cmd_trust,
+            "logview": cmd_logview, "open": cmd_open, "add": cmd_add, "new": cmd_new, "rm": cmd_rm, "proxy": cmd_proxy, "trust": cmd_trust,
             "doctor": cmd_doctor}
 
 

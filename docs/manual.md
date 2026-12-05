@@ -69,6 +69,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 | `./dev logview <site> [--source ID]` | Open its logs in the log viewer window (needs GTK 3 for Python) |
 | `./dev open <site> [--app A] [--item I] [--list]` | Open it: runs its `./dev launch [--app=A] [--item=I]`, or opens its URL when it has no launchers. `--item` picks an entry of a menu launcher. `--list` shows its launchers and their menu items |
 | `./dev add <name> <dir> [options]` | Register a project: `--bind auto\|lan\|IP`, `--port N`, `--host H`, `--no-proxy`, `--url U`, `--up CMD`, `--down CMD` |
+| `./dev new <name> <dir> [options]` | Create a PHP + Apache project in `dir` (MySQL and phpMyAdmin optional) and register it as `<name>`: `--php X.Y`, `--mysql X.Y`, `--no-mysql`, `--no-phpmyadmin`, `--docroot DIR`, `--no-register`. See [New projects](#new-projects) |
 | `./dev rm <name>` | Unregister (does not stop it) |
 | `./dev proxy up\|down\|reload\|status` | Control the proxy directly |
 | `./dev trust` | Export Caddy's local CA certificate (see HTTPS) |
@@ -79,12 +80,36 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 
 ## Control panel
 
-`./dev ui` opens a small window (450 px wide) with one row per registered project:
+`./dev ui` opens a small window (450 px wide): a header for the computer, then one row per registered project:
 
 ```
+ripzee                                   CPU 4%   Mem 51%  [clear]
+─────────────────────────────────────────────────────────────────
 ●  nan                            12.3%   1.4 GB  [open]
 ●  st                              0.8%   0.3 GB  [site] [data]
 ```
+
+- **The header** shows the computer's name and its overall CPU use (0-100% of the whole machine, every core
+  counted, unlike the rows) and memory use (RAM in use, as `free` counts it), read from `/proc` at each refresh.
+- **Clear caches**: the button at the end of the header opens a menu of caches, each with what clearing it would
+  free, measured when the menu opens:
+
+  | item | runs | deletes |
+  |---|---|---|
+  | docker build prune | `docker builder prune -a -f` | all build cache no running build uses |
+  | docker image prune | `docker image prune -f` | dangling images (untagged, used by no container) |
+  | npm cache clean | `npm cache clean --force` | npm's download cache (`<npm cache>/_cacache`) |
+  | pip cache purge | `pip3 cache purge` | pip's download and wheel cache |
+
+  Choosing one asks "Are you sure?" with the command, what it deletes and its size; Cancel is the default.
+  The command runs in the background, one at a time, and a desktop notification says how much it freed. Each run
+  is logged to `.state/logs/caches.log`. A tool that isn't installed shows as "not installed" and can't be chosen.
+
+- **New project**: the `+` button in the header opens a form for [`./dev new`](#new-projects): a folder
+  (the chooser can create one), the subdomain (filled in from the folder's name), the PHP version, the MySQL
+  version or none, phpMyAdmin, the web root, and whether to start it. Create writes the files, registers the
+  project, and its row appears (and starts, if ticked). A problem (a taken name, a folder that already has a
+  project) shows in the form, and nothing is written.
 
 - **The dot** is green when the project's web port is published and answers, red when its last start from the
   panel failed (or the port is published but nothing answers), and translucent black when it's stopped.
@@ -209,6 +234,36 @@ dir = "~/Projects/NaNPhone"
 so it follows DHCP changes. When it starts a project, `./dev` also sets `LPCP_PROJECT`, `LPCP_BIND`, `LPCP_HOST`
 and `LPCP_URL` in the project's environment, so an app can build absolute URLs and CORS origins from `LPCP_URL`.
 
+## New projects
+
+`./dev new <name> <dir>` (or the panel's `+` button) creates a project that already follows the contract
+below, and registers it as `<name>`, served at `https://<name>.localhost`:
+
+```bash
+./dev new shop ~/Projects/shop --php 7.4 --mysql 5.7     # PHP + Apache, MySQL, phpMyAdmin
+./dev new site ~/Projects/site --no-mysql                # PHP + Apache only
+./dev up shop
+```
+
+| Service | Versions | Ports |
+|---|---|---|
+| PHP + Apache (`web`, built from `php:<v>-apache`) | 7.4, 8.0 to 8.6 (default 8.4) | 80 on the project's address |
+| MySQL (`db`) | 5.6, 5.7, 8.0, 8.4 (default 8.4), or none | 3306 on its private address |
+| phpMyAdmin (`phpmyadmin`, logged in as root) | `phpmyadmin:5` | 8080 on its private address |
+
+It writes `compose.yaml`, a `docker/` folder (the web image's `Dockerfile`, `php.ini`, Apache's `vhost.conf`,
+MySQL's `my.cnf`), a `./dev` (`up`, `down`, `restart`, `build`, `logs`, `shell`, `mysql`, `launch`, `config.launchers`,
+`config.logs`) and, if the web root (`--docroot`, default `public`) doesn't exist, a start page that shows the
+PHP and MySQL versions. Apache runs as your user, so files the app writes stay yours; it sets `HTTPS=on` behind the
+proxy. The app gets `APP_URL` and `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` (development
+defaults `app`, root password `root`; override any with `DB_*` in a `.env` beside `compose.yaml`). The panel
+shows a site launcher, a phpMyAdmin launcher and log sources for the containers.
+
+It refuses, writing nothing, when the name is taken or the folder already has a compose file, `dev` or
+`docker/`, and it never overwrites a file. The versions offered are in `lib/lpcp_new.py` (`PHP_VERSIONS`,
+`MYSQL_VERSIONS`); more services (redis, node, ...) are new entries there. The
+[`lpcp-new-project`](../skills/lpcp-new-project/SKILL.md) skill teaches a coding agent to use it.
+
 ## Making a project compatible
 
 The contract is small, and a project that follows it still runs on its own without this tool:
@@ -247,17 +302,17 @@ A project bound to a network address (`bind = "lan"`) is reachable from the LAN.
 (database, internal API) on a loopback address rather than following `--bind`; ScriptureTips, for example, keeps
 them on 127.0.0.1 or moves them with its own `--local-bind`.
 
-### Agent skill
+### Agent skills
 
 [`skills/lpcp-docker-projects/SKILL.md`](../skills/lpcp-docker-projects/SKILL.md) teaches a coding agent (Claude Code) how to make a project
-compatible, step by step, and how to check it did not break standalone use. Install it once per developer,
-after cloning:
+compatible, step by step, and how to check it did not break standalone use.
+[`skills/lpcp-new-project/SKILL.md`](../skills/lpcp-new-project/SKILL.md) teaches it to create a new project
+with `./dev new`. Install them once per developer, after cloning:
 
 ```bash
-# symlink (stays current with the repo)
+# symlinks (stay current with the repo; the new-project skill finds lpcp through its link)
 ln -s "$PWD/skills/lpcp-docker-projects" ~/.claude/skills/lpcp-docker-projects
-# or copy
-cp -r skills/lpcp-docker-projects ~/.claude/skills/
+ln -s "$PWD/skills/lpcp-new-project" ~/.claude/skills/lpcp-new-project
 ```
 
 ## HTTPS
@@ -294,8 +349,8 @@ their own TLS.
 python3 -m unittest discover -s tests
 ```
 
-Covers the registry, address assignment, command templating, URLs, Caddyfile generation, and the control
-panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
+Covers the registry, address assignment, command templating, URLs, Caddyfile generation, `./dev new` (the
+files it writes and the generated `./dev`'s config keys and options), and the control panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
 display are not needed. The log viewer window has its own tests (`tests/test_logview.py`), which need GTK and
 a display and are skipped without them; on a virtual display:
 `xvfb-run -a dbus-run-session -- python3 -m unittest tests.test_logview`.
@@ -324,6 +379,14 @@ Verified by hand on Docker 29 / Compose 5 (2026-11-17), alongside a running Scri
 - Panic: with one scratch project spinning a CPU core and one idle, Ctrl+Alt (held through the X server) plus a
   tray click killed only the busy one, kept the window hidden, sent the notification and logged it. A second
   panic killed nothing and said why. Marco passes Ctrl+Alt clicks through to a panel (tested with a dock window).
+
+- `./dev new` (2026-12-05): PHP 7.4 + MySQL 5.6 started standalone with `--bind`, `--host` and `--lan` (the web
+  port on 0.0.0.0, MySQL and phpMyAdmin still on 127.0.0.1), PHP 8.5 + MySQL 8.0 with plain `./dev up`, and
+  PHP 8.6 + MySQL 8.4 through lpcp and its proxy. Every start page reached its database, phpMyAdmin answered on
+  the private address, a file written by PHP belonged to the user, PHP saw `HTTPS=on` through the proxy, and
+  `./dev mysql` ran SQL from `-e` and from a pipe. The panel's form, driven on a virtual display, refused a
+  missing folder, wrote the chosen versions, left out MySQL and phpMyAdmin for "No database", registered the
+  project, and started it when asked.
 
 Not tested: browsers, phones, OSes other than Linux, trusting the CA system-wide, the panel on a real MATE
 panel and window list.

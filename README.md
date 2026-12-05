@@ -81,7 +81,10 @@ They can't collide, because they were never in the same place.
   `hosts = ["*.<name>.localhost"]` and the proxy serves them all.
 - **One log viewer for every project.** A project lists its log files and streams (`./dev config.logs`), and a
   logs icon opens them in one window: filter with a regular expression, find, pause, follow, switch source.
-- **Live CPU and memory** for each project, summed over all of its containers.
+- **Live CPU and memory** for each project, summed over all of its containers, and for the whole computer in
+  the header.
+- **One button to clear caches.** Docker's build cache, dangling images, npm's and pip's caches, each with the
+  space it would free, behind an "Are you sure?" prompt.
 - **A tray icon** (Linux Mint, via XApp): the window drops from the icon like a menu and hides again on the
   next click. While it's hidden it makes no docker calls at all.
 - **Failures come to you** as desktop notifications, and nothing sits permanently at the bottom of the window.
@@ -107,6 +110,16 @@ Then open `https://shop.localhost`. Add `--install` to `./dev ui --tray` once an
 (HTTPS uses Caddy's own local CA. `./dev trust` exports the certificate,
 or set `https = false` for plain `http://`.)
 
+## Start a new project in one go
+
+```bash
+./dev new shop ~/Projects/shop --php 8.3 --mysql 8.0     # or the + button in the control panel
+./dev up shop                                            # https://shop.localhost, phpMyAdmin a click away
+```
+
+A PHP + Apache project with MySQL and phpMyAdmin (PHP 7.4 to 8.6, MySQL 5.6 to 8.4), its `docker/` folder,
+`compose.yaml` and `./dev` written for you and registered with the panel.
+
 ## Making a project play along
 
 The whole contract fits in four lines:
@@ -125,6 +138,7 @@ In compose it's one change per published port: `"${BIND:-127.0.0.1}:80:80"`. A r
 
 ```bash
 ln -s "$PWD/skills/lpcp-docker-projects" ~/.claude/skills/lpcp-docker-projects
+ln -s "$PWD/skills/lpcp-new-project" ~/.claude/skills/lpcp-new-project    # "start a new LAMP project"
 ```
 
 > *"Make this project work with LanProjectsControlPanel."*

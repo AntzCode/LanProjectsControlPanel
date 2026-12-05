@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 AntzCode
-"""The control panel window (GTK 3): one row per registered project with a status dot (click to start or
+"""The control panel window (GTK 3): a header with the computer's name, its overall CPU and memory use and a
+button to clear caches, then one row per registered project with a status dot (click to start or
 stop it), its name, its CPU and memory use, and a launch button per launcher (its `./dev config.launchers`, or
 "open" for its URL). `./dev ui` opens it; `./dev ui --tray` puts an icon in the
 panel's tray instead, which shows and hides the window; `--install` adds a launcher to the desktop's
@@ -20,6 +21,8 @@ from pathlib import Path
 
 import lpcp
 import lpcp_monitor as mon
+import lpcp_new as new
+import lpcp_system as system
 
 REPO = Path(__file__).resolve().parent.parent
 ICON = REPO / "share" / "lpcp.svg"
@@ -38,6 +41,10 @@ CSS = b"""
 .lpcp-metric { font-feature-settings: "tnum"; }
 .lpcp-dim { opacity: 0.45; }
 .lpcp-note { opacity: 0.75; }
+.lpcp-host { font-weight: bold; }
+.lpcp-tool, .lpcp-tool:hover, .lpcp-tool:active, .lpcp-tool:focus {
+  padding: 2px 4px; min-width: 0; min-height: 0;
+}
 .lpcp-launch, .lpcp-launch:hover, .lpcp-launch:active, .lpcp-launch:focus, .lpcp-launch:disabled {
   padding: 2px; min-width: 0; min-height: 0;
   border-color: transparent; background: none; box-shadow: none;
@@ -526,6 +533,8 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.note.set_no_show_all(True)
             self.set_note("Reading docker...")
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            box.pack_start(self.build_header(), False, False, 0)
+            box.pack_start(Gtk.Separator(), False, False, 0)
             box.pack_start(self.listbox, False, False, 0)
             box.pack_start(self.note, False, False, 0)
             self.add(box)
@@ -541,6 +550,191 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             if self.tray is None:
                 self.shown.set()
             threading.Thread(target=self.poll, daemon=True).start()
+
+        # ---- the header: this computer, its CPU and memory, and the caches it can clear
+
+        def build_header(self):
+            self.usage = system.Usage()
+            self.usage.read()                   # the first CPU sample: the next refresh shows the use since now
+            self.cache_sizes: dict[str, float | None] = {}
+            self.clearing: system.Cache | None = None
+            host = Gtk.Label(label=system.hostname(), xalign=0)
+            host.set_ellipsize(3)               # Pango.EllipsizeMode.END
+            host.get_style_context().add_class("lpcp-host")
+            host.set_tooltip_text("This computer")
+            self.host_cpu = Gtk.Label(label="CPU -", xalign=1, width_chars=9)
+            self.host_cpu.set_tooltip_text("CPU use of the whole computer.\n100% = every core fully busy.")
+            self.host_mem = Gtk.Label(label="Mem -", xalign=1, width_chars=9)
+            self.host_mem.set_tooltip_text("Memory (RAM) in use on the whole computer, as `free` counts it.")
+            for metric in (self.host_cpu, self.host_mem):
+                metric.get_style_context().add_class("lpcp-metric")
+            clean = Gtk.Button.new_from_icon_name("edit-clear-all-symbolic", Gtk.IconSize.BUTTON)
+            clean.set_relief(Gtk.ReliefStyle.NONE)
+            clean.set_focus_on_click(False)
+            clean.get_style_context().add_class("lpcp-tool")
+            clean.set_tooltip_text("Clear caches")
+            clean.connect("clicked", self.caches_menu)
+            self.clean_button = clean
+            add = Gtk.Button.new_from_icon_name("list-add-symbolic", Gtk.IconSize.BUTTON)
+            add.set_relief(Gtk.ReliefStyle.NONE)
+            add.set_focus_on_click(False)
+            add.get_style_context().add_class("lpcp-tool")
+            add.set_tooltip_text("New project")
+            add.connect("clicked", lambda *_: self.new_project())
+            header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            header.set_margin_start(6)
+            header.set_margin_end(4)
+            header.pack_start(host, True, True, 0)
+            header.pack_start(self.host_cpu, False, False, 0)
+            header.pack_start(self.host_mem, False, False, 0)
+            header.pack_start(add, False, False, 0)
+            header.pack_start(clean, False, False, 0)
+            return header
+
+        def update_header(self) -> None:
+            cpu, mem = self.usage.read()
+            self.host_cpu.set_text("CPU -" if cpu is None else f"CPU {cpu:.0f}%")
+            self.host_mem.set_text("Mem -" if mem is None else f"Mem {mem:.0f}%")
+
+        def caches_menu(self, button) -> None:
+            """The clear-caches button: a menu of the caches, their sizes filled in as they are measured."""
+            menu = Gtk.Menu()
+            items = {}
+            if self.clearing is not None:
+                busy = Gtk.MenuItem(label=f"Running {self.clearing.title}...")
+                busy.set_sensitive(False)
+                menu.append(busy)
+                menu.append(Gtk.SeparatorMenuItem())
+            for cache in system.CACHES:
+                item = Gtk.MenuItem(label=f"{cache.title} (measuring...)")
+                item.set_sensitive(False)
+                item.set_tooltip_text(" ".join(cache.command))
+                item.connect("activate", lambda i, c=cache: self.confirm_clear(c))
+                menu.append(item)
+                items[cache.id] = item
+            menu.show_all()
+            menu.popup_at_widget(button, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+            system.measure_all(lambda cache, size, error: GLib.idle_add(self.cache_measured, items[cache.id],
+                                                                         cache, size, error))
+
+        def cache_measured(self, item, cache, size, error) -> bool:
+            self.cache_sizes[cache.id] = size
+            if error:
+                short = "not installed" if error.endswith("not installed") else "can't measure"
+                item.set_label(f"{cache.title} ({short})")
+                item.set_tooltip_text(f"{' '.join(cache.command)}\n{error}")
+            else:
+                item.set_label(f"{cache.title} ({system.format_size(size)})")
+            item.set_sensitive(not error and self.clearing is None)
+            return False
+
+        def confirm_clear(self, cache) -> None:
+            size = self.cache_sizes.get(cache.id)
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                                       buttons=Gtk.ButtonsType.NONE, text="Are you sure?")
+            dialog.format_secondary_text(
+                f"This runs: {' '.join(cache.command)}\n\nIt deletes {cache.what[0].lower()}{cache.what[1:]}"
+                f"\n\nIt frees about {system.format_size(size)} and can't be undone.")
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button(f"Run {cache.title}", Gtk.ResponseType.OK).get_style_context().add_class(
+                "destructive-action")
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            response = dialog.run()
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK or self.clearing is not None:
+                return
+            self.clearing = cache
+            self.notify(f"Running {' '.join(cache.command)}...", "lpcp-caches")
+
+            def work():
+                try:
+                    message = system.clear(cache, size)
+                except Exception as e:  # never leave the menu stuck on "running"
+                    message = f"{cache.title} failed: {e}"
+                GLib.idle_add(self.clear_done, message)
+            threading.Thread(target=work, daemon=True).start()
+
+        def clear_done(self, message: str) -> bool:
+            self.clearing = None
+            self.notify(message, "lpcp-caches")
+            return False
+
+        # ---- a new project: the form, which hands the work to lpcp_new.create()
+
+        def new_project(self) -> None:
+            try:
+                domain = lpcp.load_registry().settings["domain"]
+            except Exception:  # a broken projects.toml: create() says what's wrong when it's submitted
+                domain = lpcp.DEFAULTS["domain"]
+            dialog = Gtk.Dialog(title="New project", transient_for=self, modal=True)
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Create", Gtk.ResponseType.OK).get_style_context().add_class("suggested-action")
+            dialog.set_default_response(Gtk.ResponseType.OK)
+            grid = Gtk.Grid(row_spacing=8, column_spacing=10, margin=12)
+            dialog.get_content_area().add(grid)
+
+            folder = Gtk.FileChooserButton(title="Choose or create the project folder",
+                                           action=Gtk.FileChooserAction.SELECT_FOLDER)
+            folder.set_create_folders(True)
+            folder.set_hexpand(True)
+            name = Gtk.Entry(activates_default=True, placeholder_text="shop")
+            name_box = Gtk.Box(spacing=4)
+            name_box.pack_start(name, True, True, 0)
+            name_box.pack_start(Gtk.Label(label=f".{domain}"), False, False, 0)
+            php = Gtk.ComboBoxText()
+            for v in reversed(new.PHP_VERSIONS):
+                php.append(v, f"PHP {v}")
+            php.set_active_id(new.DEFAULT_PHP)
+            mysql = Gtk.ComboBoxText()
+            for v in reversed(new.MYSQL_VERSIONS):
+                mysql.append(v, f"MySQL {v}")
+            mysql.append("none", "No database")
+            mysql.set_active_id(new.DEFAULT_MYSQL)
+            pma = Gtk.CheckButton(label="phpMyAdmin", active=True)
+            docroot = Gtk.Entry(text="public", activates_default=True)
+            docroot.set_tooltip_text("The folder Apache serves, inside the project folder")
+            start = Gtk.CheckButton(label="Start it when it's created", active=True)
+            error = Gtk.Label(xalign=0, wrap=True, max_width_chars=48)
+            error.set_no_show_all(True)
+
+            rows = (("Folder", folder), ("Subdomain", name_box), ("Web server", php), ("Database", mysql),
+                    ("", pma), ("Web root", docroot), ("", start))
+            for n, (label, widget) in enumerate(rows):
+                grid.attach(Gtk.Label(label=label, xalign=1), 0, n, 1, 1)
+                grid.attach(widget, 1, n, 1, 1)
+            grid.attach(error, 0, len(rows), 2, 1)
+
+            named = {"auto": True}      # the subdomain follows the folder's name until it's typed in
+
+            def folder_set(_):
+                path = folder.get_filename()
+                if path and named["auto"]:
+                    name.set_text(new.default_name(path))
+                    named["auto"] = True
+
+            folder.connect("selection-changed", folder_set)
+            name.connect("changed", lambda *_: named.update(auto=False))
+            mysql.connect("changed", lambda *_: pma.set_sensitive(mysql.get_active_id() != "none"))
+            dialog.show_all()
+            while dialog.run() == Gtk.ResponseType.OK:
+                db = mysql.get_active_id()
+                stack = new.Stack(php=php.get_active_id(), mysql=None if db == "none" else db,
+                                  phpmyadmin=pma.get_active() and db != "none",
+                                  docroot=docroot.get_text().strip())
+                try:
+                    if not folder.get_filename():
+                        raise lpcp.LpcpError("choose a folder (the chooser can create one)")
+                    made = new.create(name.get_text().strip(), folder.get_filename(), stack)
+                except (lpcp.LpcpError, OSError) as e:
+                    error.set_markup(f'<span foreground="#c01c28">{GLib.markup_escape_text(str(e))}</span>')
+                    error.show()
+                    continue
+                self.notify(f"Created {made.name} ({stack.summary()}): {made.url}", "lpcp-new")
+                if start.get_active():
+                    self.start_when_listed = made.name
+                self.wake.set()
+                break
+            dialog.destroy()
 
         # ---- showing and hiding
 
@@ -692,9 +886,15 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 self.listbox.show_all()
                 self.resize(max(WIDTH, self.get_size()[0]), 1)   # shrink to fit when rows go away
             self.current = {r.name: r for r in snapshot.rows}
+            self.update_header()
             for r in snapshot.rows:
                 self.rows[r.name].update(r, self.actions.busy.get(r.name), snapshot.stats)
             self.set_note(snapshot.error)
+            pending = getattr(self, "start_when_listed", None)
+            if pending and pending in self.current:     # a project just created with "Start it" ticked
+                self.start_when_listed = None
+                if self.current[pending].action == "up":
+                    self.toggle(pending)
             # A failure the monitor has cleared (the project recovered) may notify again if it recurs.
             self.reported = {n: m for n, m in self.reported.items() if self.actions.failures.get(n) == m}
             return False
