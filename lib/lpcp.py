@@ -182,6 +182,17 @@ def append_project(text: str, name: str, directory: str, options: dict | None = 
     return text + ("\n" if text.strip() else "") + "\n".join(block) + "\n"
 
 
+def missing(project: Project) -> str | None:
+    """Why a registered project can't be run any more (its folder, or the ./dev its commands use, is gone);
+    None when it's there."""
+    if not project.dir.is_dir():
+        return f"its folder {project.dir} no longer exists"
+    if any(c.lstrip().startswith("./dev") for c in (project.up, project.down)) and \
+            not (project.dir / "dev").is_file():
+        return f"{project.dir} has no ./dev any more"
+    return None
+
+
 def remove_project(text: str, name: str) -> str:
     """Drop the [projects.<name>] block (up to the next table header) from the registry text."""
     out, skipping, found = [], False, False
@@ -721,13 +732,18 @@ def cmd_ls(reg: Registry, args) -> int:
             ip = project_address(p, reg, addresses, assign=False)
         except LpcpError:
             ip = None
-        state = "running" if ip and listening(p.port, ip) else "stopped"
+        state = "running" if ip and listening(p.port, ip) else "missing" if missing(p) else "stopped"
         rows.append((p.name, ip or ("lan?" if p.bind == "lan" else "-"), site_url(p, reg.settings, ip), state))
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     if not reg.projects:
         print("(no projects registered: ./dev add <name> <dir>)")
+    gone = [p.name for p in reg.projects.values() if missing(p)]
+    if gone:
+        sys.stdout.flush()
+        print(f"missing: their folder or ./dev is gone; `./dev rm <name>` removes them ({', '.join(gone)})",
+              file=sys.stderr)
     return 0
 
 
@@ -829,12 +845,17 @@ def cmd_new(reg: Registry, args) -> int:
     return 0
 
 
-def cmd_rm(reg: Registry, args) -> int:
+def unregister(name: str) -> None:
+    """Drop a project from projects.toml and forget its address. Its folder and containers are untouched."""
     path = registry_path()
-    path.write_text(remove_project(path.read_text(encoding="utf-8"), args.name), encoding="utf-8")
+    path.write_text(remove_project(path.read_text(encoding="utf-8"), name), encoding="utf-8")
     addresses = load_addresses()
-    if addresses.pop(args.name, None) is not None:
+    if addresses.pop(name, None) is not None:
         save_addresses(addresses)
+
+
+def cmd_rm(reg: Registry, args) -> int:
+    unregister(args.name)
     print(f"removed {args.name} (its containers are untouched; `./dev down {args.name}` first to stop them)")
     return 0
 

@@ -91,6 +91,8 @@ proxy = false
 [projects.idle]
 dir = "{root / 'idle'}"
 bind = "127.0.0.3"
+up = "BIND={{bind}} docker compose up -d"
+down = "docker compose stop"
 """)
         self.root = root
         env = mock.patch.dict(os.environ, {"LPCP_HOME": str(root)})
@@ -194,6 +196,34 @@ bind = "127.0.0.3"
         # Invalid log sources: no icon, and the reason is kept for the tooltip
         self.assertFalse(any(lch.viewer for lch in rows["lan"].launchers))
         self.assertIn("JSON", rows["lan"].launcher_error)
+
+    def test_missing_folder_or_dev(self):
+        """A project whose folder or ./dev is gone is marked missing, with no launchers; one with its own
+        commands needs no ./dev."""
+        r = self.root
+        (r / "web" / "dev").write_text("#!/usr/bin/env bash\nexit 2\n")
+        (r / "web" / "dev").chmod(0o755)
+        (r / "lan").rmdir()
+        with mock.patch.object(mon, "docker", lambda args, timeout=15: ""), \
+                mock.patch.object(lpcp, "listening", lambda port, host="127.0.0.1": False):
+            rows = {row.name: row for row in mon.Monitor().snapshot().rows}
+        self.assertIsNone(rows["web"].missing)
+        self.assertIsNone(rows["idle"].missing)           # no ./dev, but it doesn't use one
+        self.assertIn("no longer exists", rows["lan"].missing)
+        self.assertEqual(rows["lan"].launchers, [])
+        (r / "web" / "dev").unlink()
+        with mock.patch.object(mon, "docker", lambda args, timeout=15: ""), \
+                mock.patch.object(lpcp, "listening", lambda port, host="127.0.0.1": False):
+            rows = {row.name: row for row in mon.Monitor().snapshot().rows}
+        self.assertIn("has no ./dev", rows["web"].missing)
+
+    def test_unregister(self):
+        lpcp.save_addresses({"web": "127.0.0.2", "idle": "127.0.0.3"})
+        lpcp.unregister("web")
+        self.assertNotIn("web", lpcp.load_registry().projects)
+        self.assertEqual(lpcp.load_addresses(), {"idle": "127.0.0.3"})
+        with self.assertRaises(lpcp.LpcpError):
+            lpcp.unregister("web")
 
     def test_open_logs_runs_logview_detached(self):
         with mock.patch.object(mon.subprocess, "Popen") as popen:

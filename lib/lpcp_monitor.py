@@ -132,6 +132,7 @@ class Row:
     ids: list[str] = field(default_factory=list)    # its running containers
     launchers: list[lpcp.Launcher] = field(default_factory=list)   # its launch buttons, the default first
     launcher_error: str | None = None   # its config.launchers answered with something invalid
+    missing: str | None = None  # why it can't be run any more: its folder or ./dev is gone (lpcp.missing)
 
 
 @dataclass
@@ -222,10 +223,11 @@ class Monitor:
                 self.failures.pop(name, None)
             if state == "off" and group:
                 why = f"stopped ({len(group)} other container{'s' if len(group) != 1 else ''} of it running)"
-            launchers, launcher_error = self.launchers(p, reg.settings, ip)
+            gone = lpcp.missing(p)
+            launchers, launcher_error = ([], None) if gone else self.launchers(p, reg.settings, ip)
             row = Row(name, state, why, "down" if web else "up", ip, lpcp.site_url(p, reg.settings, ip),
                       containers=len(group), ids=[c.id for c in group], launchers=launchers,
-                      launcher_error=launcher_error)
+                      launcher_error=launcher_error, missing=gone)
             if group:
                 row.cpu = sum(usage.get(c.id, (0.0, 0.0))[0] for c in group)
                 row.mem_gb = sum(usage.get(c.id, (0.0, 0.0))[1] for c in group) / 1e9

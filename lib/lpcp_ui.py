@@ -405,10 +405,20 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.launch_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             self.launch_buttons: list = []
             self.shown_launchers: tuple = ()
+            # Only for a project whose folder or ./dev is gone: it replaces the dot, the name is struck through.
+            self.remove = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.BUTTON)
+            self.remove.set_relief(Gtk.ReliefStyle.NONE)
+            self.remove.set_focus_on_click(False)
+            self.remove.get_style_context().add_class("lpcp-tool")
+            self.remove.set_tooltip_text(f"Remove {name} from LPCP")
+            self.remove.connect("clicked", lambda *_: panel.forget(name))
+            self.remove.set_no_show_all(True)
+            self.gone: str | None = None
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             box.set_margin_start(4)
             box.set_margin_end(8)
             box.pack_start(self.dot, False, False, 0)
+            box.pack_start(self.remove, False, False, 0)      # in the dot's place, for a missing project
             box.pack_start(self.label, True, True, 0)
             box.pack_start(self.launch_box, False, False, 0)     # left of the stats
             box.pack_start(self.cpu, False, False, 0)
@@ -449,15 +459,30 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             menu.show_all()
             menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
 
+        def set_missing(self, why: str | None) -> None:
+            if why == self.gone:
+                return
+            self.gone = why
+            escaped = GLib.markup_escape_text(self.name)
+            self.label.set_markup(f"<s>{escaped}</s>" if why else escaped)
+            context = self.label.get_style_context()
+            (context.add_class if why else context.remove_class)("lpcp-dim")
+            self.remove.set_visible(bool(why))
+            self.dot.set_visible(not why)
+
         def update(self, row: mon.Row, busy: str | None, stats: bool) -> None:
+            self.set_missing(row.missing)
             self.set_launchers(row.launchers, row.state == "green" and not busy, row.launcher_error)
             self.dot.state, self.dot.busy = row.state, busy
             self.dot.queue_draw()
-            if busy:
+            if row.missing:
+                self.dot.set_tooltip_text(f"Can't start or stop it: {row.missing}")
+            elif busy:
                 self.dot.set_tooltip_text("Starting..." if busy == "up" else "Stopping...")
             else:
                 self.dot.set_tooltip_text("Click to start" if row.action == "up" else "Click to stop")
-            self.label.set_tooltip_text("\n".join(x for x in (row.why, row.url, row.address and
+            why = f"Missing: {row.missing}" if row.missing else row.why
+            self.label.set_tooltip_text("\n".join(x for x in (why, row.url, row.address and
                                                               f"address {row.address}") if x))
             if row.containers:
                 across = f"across its {row.containers} running container{'s' if row.containers != 1 else ''}"
@@ -901,9 +926,33 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
 
         # ---- start/stop
 
+        def forget(self, name: str) -> None:
+            """A missing project's remove button: after a confirmation, take it out of projects.toml."""
+            row = self.current.get(name)
+            dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                       buttons=Gtk.ButtonsType.NONE, text=f"Remove {name} from LPCP?")
+            detail = f"{row.missing[0].upper()}{row.missing[1:]}.\n\n" if row and row.missing else ""
+            running = (f"\n\n{row.containers} of its containers still run; stop them with docker if you no "
+                       "longer need them.") if row and row.containers else ""
+            dialog.format_secondary_text(f"{detail}This removes its entry from projects.toml and its address. "
+                                         f"No files or containers are deleted.{running}")
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            dialog.add_button("Remove", Gtk.ResponseType.OK).get_style_context().add_class("destructive-action")
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            response = dialog.run()
+            dialog.destroy()
+            if response != Gtk.ResponseType.OK:
+                return
+            try:
+                lpcp.unregister(name)
+            except (lpcp.LpcpError, OSError) as e:
+                self.notify(f"Couldn't remove {name}: {e}", "lpcp-remove")
+                return
+            self.wake.set()
+
         def toggle(self, name: str) -> None:
             row = self.current.get(name)
-            if row is None or name in self.actions.busy:
+            if row is None or row.missing or name in self.actions.busy:
                 return
             if self.actions.request(name, row.action):
                 self.rows[name].update(row, row.action, False)

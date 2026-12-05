@@ -63,7 +63,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 | `./dev up [site...]` | Start sites (all registered when none are named), then update the proxy |
 | `./dev down [site...]` | Stop sites (all when none are named). The proxy stops when nothing needs it |
 | `./dev restart [site...]` | Stop then start |
-| `./dev ls` | Registered sites, their addresses, URLs and whether they are running |
+| `./dev ls` | Registered sites, their addresses, URLs and whether they are running (`missing` when the folder, or the `./dev` its commands use, is gone) |
 | `./dev logs <site>` | Follow a site's logs (runs its `logs` command, default `./dev logs`) |
 | `./dev logs <site> --list \| --source ID [-e PATTERN] [-v PATTERN] [-i]` | Its log sources (`./dev config.logs`): list them, or print one, filtered like `grep -E` / `grep -v`, until Ctrl-C |
 | `./dev logview <site> [--source ID]` | Open its logs in the log viewer window (needs GTK 3 for Python) |
@@ -115,6 +115,11 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
   panel failed (or the port is published but nothing answers), and translucent black when it's stopped.
   Click it to start or stop the project: the panel runs `./dev up <name>` or `./dev down <name>`, one at a time,
   and the dot pulses meanwhile. Hover over the name for the reason, URL and address.
+- **A missing project** (its folder was removed, or the `./dev` its start and stop commands use is gone) has
+  a bin button in place of its dot, its name struck through, and no launchers; hover over the name for the
+  reason. The bin button removes it from `projects.toml` (and forgets its address) after an "Are you
+  sure?" prompt, like `./dev rm <name>`. No files or containers are deleted; the prompt says if any of its
+  containers still run.
 - **CPU and memory** are summed over the project's running containers, as `docker stats` reports them (CPU in
   percent of one core, memory in GB), and refresh every few seconds. A project's containers are the ones compose
   started from its folder (or a folder inside it), so a stopped project can still show usage (its test
