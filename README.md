@@ -79,6 +79,8 @@ They can't collide, because they were never in the same place.
   lists its items when clicked, and opens the one you pick: one project previewing a dozen static sites, each
   on its own subdomain, takes one button instead of twelve. Register the subdomains with
   `hosts = ["*.<name>.localhost"]` and the proxy serves them all.
+- **A stats window per project.** Click a project's name: CPU and memory over the last 5 minutes, a bar of the
+  space its volumes take, and each container with its technology, uptime, CPU and memory.
 - **One log viewer for every project.** A project lists its log files and streams (`./dev config.logs`), and a
   logs icon opens them in one window: filter with a regular expression, find, pause, follow, switch source.
 - **Live CPU and memory** for each project, summed over all of its containers, and for the whole computer in

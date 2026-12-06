@@ -419,7 +419,14 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             box.set_margin_end(8)
             box.pack_start(self.dot, False, False, 0)
             box.pack_start(self.remove, False, False, 0)      # in the dot's place, for a missing project
-            box.pack_start(self.label, True, True, 0)
+            # The name opens the stack's stats window.
+            name_box = Gtk.EventBox()
+            name_box.add(self.label)
+            name_box.connect("button-release-event", lambda w, e: (panel.stats(name) if e.button == 1 else None,
+                                                                   True)[1])
+            name_box.connect("enter-notify-event", lambda w, e: self.cursor(w, "pointer"))
+            name_box.connect("leave-notify-event", lambda w, e: self.cursor(w, None))
+            box.pack_start(name_box, True, True, 0)
             box.pack_start(self.launch_box, False, False, 0)     # left of the stats
             box.pack_start(self.cpu, False, False, 0)
             box.pack_start(self.mem, False, False, 0)
@@ -459,6 +466,11 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             menu.show_all()
             menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
 
+        def cursor(self, widget, name) -> None:
+            window = widget.get_window()
+            if window:
+                window.set_cursor(Gdk.Cursor.new_from_name(self.get_display(), name) if name else None)
+
         def set_missing(self, why: str | None) -> None:
             if why == self.gone:
                 return
@@ -483,7 +495,8 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 self.dot.set_tooltip_text("Click to start" if row.action == "up" else "Click to stop")
             why = f"Missing: {row.missing}" if row.missing else row.why
             self.label.set_tooltip_text("\n".join(x for x in (why, row.url, row.address and
-                                                              f"address {row.address}") if x))
+                                                              f"address {row.address}",
+                                                              "Click for its stats") if x))
             if row.containers:
                 across = f"across its {row.containers} running container{'s' if row.containers != 1 else ''}"
                 self.cpu.set_tooltip_text(f"CPU use, added up {across}.\n100% = one full CPU core, so a busy "
@@ -957,6 +970,14 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             if self.actions.request(name, row.action):
                 self.rows[name].update(row, row.action, False)
                 self.start_pulse()
+
+        def stats(self, name: str) -> None:
+            """A click on a project's name: its stats window, in its own process like the log viewer."""
+            def work():
+                ok, message = mon.open_stats(name)
+                if not ok:
+                    GLib.idle_add(self.notify, message, "lpcp-launch")
+            threading.Thread(target=work, daemon=True).start()
 
         def launch(self, name: str, launcher, item: str | None = None) -> None:
             """A launch icon, or an item of a menu launcher: run it off the UI thread. Success needs no message

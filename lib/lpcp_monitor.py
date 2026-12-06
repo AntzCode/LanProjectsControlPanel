@@ -309,6 +309,16 @@ def launch(name: str, app: str | None, item: str | None = None) -> tuple[bool, s
     return True, f"{name}: opened {url}" if url else f"{name}: launched"
 
 
+def open_stats(name: str) -> tuple[bool, str]:
+    """Open the stats window for a project (`./dev stats <name>`), detached. -> (ok, message)."""
+    try:
+        subprocess.Popen([sys.executable, str(REPO / "dev"), "stats", name], cwd=REPO, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        return False, f"{name}: could not open the stats window: {e}"
+    return True, f"{name}: opened the stats window"
+
+
 def open_logs(name: str) -> tuple[bool, str]:
     """Open the log viewer window for a project (`./dev logview <name>`), detached: it outlives this call and
     the panel. -> (ok, message)."""

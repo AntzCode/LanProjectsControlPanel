@@ -66,6 +66,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 | `./dev ls` | Registered sites, their addresses, URLs and whether they are running (`missing` when the folder, or the `./dev` its commands use, is gone) |
 | `./dev logs <site>` | Follow a site's logs (runs its `logs` command, default `./dev logs`) |
 | `./dev logs <site> --list \| --source ID [-e PATTERN] [-v PATTERN] [-i]` | Its log sources (`./dev config.logs`): list them, or print one, filtered like `grep -E` / `grep -v`, until Ctrl-C |
+| `./dev stats <site> [--print]` | Open its [stats window](#stats-window): CPU and memory over the last 5 minutes, its containers and volumes. `--print` prints the same figures as text |
 | `./dev logview <site> [--source ID]` | Open its logs in the log viewer window (needs GTK 3 for Python) |
 | `./dev open <site> [--app A] [--item I] [--list]` | Open it: runs its `./dev launch [--app=A] [--item=I]`, or opens its URL when it has no launchers. `--item` picks an entry of a menu launcher. `--list` shows its launchers and their menu items |
 | `./dev add <name> <dir> [options]` | Register a project: `--bind auto\|lan\|IP`, `--port N`, `--host H`, `--no-proxy`, `--url U`, `--up CMD`, `--down CMD` |
@@ -114,7 +115,8 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
 - **The dot** is green when the project's web port is published and answers, red when its last start from the
   panel failed (or the port is published but nothing answers), and translucent black when it's stopped.
   Click it to start or stop the project: the panel runs `./dev up <name>` or `./dev down <name>`, one at a time,
-  and the dot pulses meanwhile. Hover over the name for the reason, URL and address.
+  and the dot pulses meanwhile. Hover over the name for the reason, URL and address; click it for the project's
+  [stats window](#stats-window).
 - **A missing project** (its folder was removed, or the `./dev` its start and stop commands use is gone) has
   a bin button in place of its dot, its name struck through, and no launchers; hover over the name for the
   reason. The bin button removes it from `projects.toml` (and forgets its address) after an "Are you
@@ -164,6 +166,34 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
   Launched from a menu or a terminal, it stays where the window manager puts it. On a monitor whose work area GTK
   doesn't know (any but the primary one, on X11), a launch within 64 px of an edge counts as a panel click; top and
   bottom win in a corner.
+
+### Stats window
+
+`./dev stats <site>` (or a click on a project's name in the panel) opens one window for the project's stack:
+
+- **CPU and Memory**, side by side: a line chart each of the last 5 minutes, sampled every second, with the latest value
+  beside the title. They add up every running container of the project, in the panel's units (CPU in percent of
+  one core, memory in GB of 10^9 bytes). Hover over a chart for the value at that second. A second with
+  nothing running is a gap in the line, not a zero. The vertical scale starts at 10% and 100 MB, so idle noise
+  doesn't rescale it.
+- **Uptime**: how many of its containers run, and how long the stack has been up (since its longest-running
+  container started).
+- **Containers**: each one with its technology (for example "PHP 8.4.28 + Apache", "MySQL 8.4.13", read from its
+  image and the versions the image records), its uptime (or how long ago it exited, and its exit code), and its
+  CPU and memory. A container is the project's the way the panel counts it: compose started it from the
+  project's folder, or a folder inside it. When two of them share a service name (two compose projects in one
+  folder), each is listed by its container name.
+- **Volumes and folders**, under the charts: one bar of the space they take in all, split into a coloured
+  block per volume or folder (its share printed inside when it fits), and a key below it: each one's colour,
+  where its containers mount it, its size, and its share when the bar has no room to print it. Hover over a
+  block for its name, size and share. A volume keeps its colour while sizes change. Past eight, the smallest
+  fold into one grey "Other" block. Volumes are measured with `docker system df -v` and folders with `du`, when
+  the window opens and then every minute; one that's still being measured, or can't all be read (`?`), is in
+  the key but not the bar.
+
+The figures come from one streamed `docker stats`, which ends when the window closes. Each project has one
+window: opening it again brings it forward. Esc or Ctrl+W closes it. `./dev stats <site> --print` samples for
+3 seconds and prints the same figures as text.
 
 ### Log viewer
 
@@ -354,7 +384,8 @@ their own TLS.
 python3 -m unittest discover -s tests
 ```
 
-Covers the registry, address assignment, command templating, URLs, Caddyfile generation, `./dev new` (the
+Covers the registry, address assignment, command templating, URLs, Caddyfile generation, the stats window's
+figures (docker's streamed stats, timestamps, technology labels, volumes, uptimes, gaps), `./dev new` (the
 files it writes and the generated `./dev`'s config keys and options), and the control panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
 display are not needed. The log viewer window has its own tests (`tests/test_logview.py`), which need GTK and
 a display and are skipped without them; on a virtual display:
@@ -392,6 +423,13 @@ Verified by hand on Docker 29 / Compose 5 (2026-11-17), alongside a running Scri
   `./dev mysql` ran SQL from `-e` and from a pipe. The panel's form, driven on a virtual display, refused a
   missing folder, wrote the chosen versions, left out MySQL and phpMyAdmin for "No database", registered the
   project, and started it when asked.
+
+- Stats window (2026-12-05): a `./dev new` project on 127.0.0.93 with a PHP busy loop showed about 100% CPU;
+  the stack's total equalled the sum of its containers, and both agreed with `docker stats --no-stream`. Through
+  `./dev down` and `./dev up` with the window open it showed a gap, then the new containers. A never-started
+  project showed no containers and empty charts. Closing the window left no `docker stats` behind. A click on a
+  name in the panel opened it. On a 29-container stack (two compose projects in one folder), `--print` named
+  every container's technology and measured 13 volumes and folders in about 7 seconds.
 
 Not tested: browsers, phones, OSes other than Linux, trusting the CA system-wide, the panel on a real MATE
 panel and window list.

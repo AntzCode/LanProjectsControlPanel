@@ -793,6 +793,17 @@ def cmd_logview(reg: Registry, args) -> int:
     return lpcp_logview.main(p, sources, project_env(p, ip or "", reg.settings), args.source)
 
 
+def cmd_stats(reg: Registry, args) -> int:
+    """The stats window for one project (GTK), or with --print the same figures as text."""
+    (p,) = select(reg, [args.site])
+    if args.print:
+        import lpcp_stats
+        print(lpcp_stats.report(p))
+        return 0
+    import lpcp_statsview  # GTK is only needed for the window
+    return lpcp_statsview.main(p)
+
+
 def cmd_open(reg: Registry, args) -> int:
     (p,) = select(reg, [args.site])
     if args.list:
@@ -960,6 +971,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("logview", help="open a site's logs in the log viewer window (needs GTK 3 for Python)")
     p.add_argument("site")
     p.add_argument("--source", help="start on this log source (default: the first)")
+    p = sub.add_parser("stats", help="open a site's stats window: CPU and memory over time, its containers and "
+                       "volumes (needs GTK 3 for Python)")
+    p.add_argument("site")
+    p.add_argument("--print", action="store_true", help="print the figures as text instead (samples for 3 s)")
     p = sub.add_parser("open", help="open a site: its default launcher (its ./dev launch), or its URL")
     p.add_argument("site")
     p.add_argument("--app", help="which of its launchers to open (see --list)")
@@ -1003,7 +1018,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMANDS = {"up": cmd_up, "down": cmd_down, "restart": cmd_restart, "ls": cmd_ls, "logs": cmd_logs,
-            "logview": cmd_logview, "open": cmd_open, "add": cmd_add, "new": cmd_new, "rm": cmd_rm, "proxy": cmd_proxy, "trust": cmd_trust,
+            "logview": cmd_logview, "stats": cmd_stats, "open": cmd_open, "add": cmd_add, "new": cmd_new, "rm": cmd_rm, "proxy": cmd_proxy, "trust": cmd_trust,
             "doctor": cmd_doctor}
 
 
