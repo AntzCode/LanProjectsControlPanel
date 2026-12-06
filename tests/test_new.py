@@ -78,7 +78,11 @@ class Plan(unittest.TestCase):
         self.assertIn("X-Forwarded-Proto", files["docker/apache/vhost.conf"])
 
     def test_every_port_has_an_address(self):
-        compose = new.plan("shop", new.Stack())["compose.yaml"]
+        for stack in (new.Stack(), new.Stack(snapshots=True)):     # Garage publishes nothing
+            with self.subTest(snapshots=stack.snapshots):
+                self.check_ports(new.plan("shop", stack)["compose.yaml"])
+
+    def check_ports(self, compose):
         lines, ports = compose.splitlines(), []
         for n, line in enumerate(lines):
             if line.strip() == "ports:":
@@ -100,6 +104,40 @@ class Plan(unittest.TestCase):
         self.assertNotIn("docker/mysql/my.cnf", files)
         self.assertNotIn("phpmyadmin", files["dev"])
         self.assertNotIn("mysql)", files["dev"])
+
+    def test_snapshots_are_off_by_default(self):
+        files = new.plan("shop", new.Stack())
+        self.assertNotIn("garage", files["compose.yaml"])
+        self.assertNotIn("snapshot", files["dev"])
+        self.assertFalse([f for f in files if "garage" in f or "restic" in f])
+
+    def test_snapshots(self):
+        files = new.plan("shop", new.Stack(snapshots=True))
+        compose = files["compose.yaml"]
+        self.assertIn(f"image: {new.GARAGE_IMAGE}", compose)
+        self.assertIn(f"image: {new.RESTIC_IMAGE}", compose)
+        self.assertIn('profiles: ["tools"]', compose)                 # `up` doesn't start restic
+        self.assertIn("hostname: shop", compose)
+        self.assertIn("volumes:\n  db-data:\n  garage-meta:\n  garage-data:\n", compose)
+        self.assertRegex(files["docker/garage/garage.toml"], r'rpc_secret = "[0-9a-f]{64}"')
+        env = dict(line.split("=", 1) for line in files["docker/restic/env"].splitlines()
+                   if line and not line.startswith("#"))
+        self.assertEqual(env["RESTIC_REPOSITORY"], "s3:http://garage:3900/snapshots")
+        self.assertRegex(env["AWS_ACCESS_KEY_ID"], r"^GK[0-9a-f]{24}$")    # the form Garage's key import takes
+        self.assertRegex(env["AWS_SECRET_ACCESS_KEY"], r"^[0-9a-f]{64}$")
+        self.assertGreaterEqual(len(env["RESTIC_PASSWORD"]), 24)
+        self.assertIn("/project/.git", files["docker/restic/excludes"])
+        self.assertIn("mysqldump", files["dev"])
+        again = new.plan("shop", new.Stack(snapshots=True))            # each project has its own secrets
+        self.assertNotEqual(again["docker/restic/env"], files["docker/restic/env"])
+        self.assertNotEqual(again["docker/garage/garage.toml"], files["docker/garage/garage.toml"])
+        self.assertIn("snapshots (Garage + restic)", new.Stack(snapshots=True).summary())
+
+    def test_snapshots_without_database(self):
+        dev = new.plan("shop", new.Stack(mysql=None, phpmyadmin=False, snapshots=True))["dev"]
+        self.assertIn("snapshot)", dev)
+        self.assertNotIn("mysqldump", dev)
+        self.assertNotIn("args+=(/dump)", dev)                         # files only
 
 
 class Create(Scratch):
@@ -151,13 +189,14 @@ class Create(Scratch):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = lpcp.main(["new", "blog", str(self.root / "blog"), "--php", "7.4", "--mysql", "5.6",
-                              "--no-phpmyadmin"])
+                              "--no-phpmyadmin", "--snapshots"])
         self.assertEqual(code, 0)
         self.assertIn("registered blog: https://blog.localhost", out.getvalue())
         compose = (self.root / "blog" / "compose.yaml").read_text()
         self.assertIn('PHP_VERSION: "7.4"', compose)
         self.assertIn("image: mysql:5.6", compose)
         self.assertNotIn("phpmyadmin", compose)
+        self.assertIn("restic:", compose)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(lpcp.main(["new", "blog", str(self.root / "blog2")]), 1)
 
@@ -199,6 +238,35 @@ class GeneratedDev(Scratch):
         self.assertEqual(self.dev(self.project, "up", "--bind=127.0.0.9", "--host=x.localhost").returncode, 2)
         self.assertEqual(self.dev(self.project, "up", "--nope").returncode, 2)
         self.assertEqual(self.dev(self.project, "frobnicate").returncode, 2)
+
+
+@unittest.skipUnless(BASH, "needs bash")
+class GeneratedSnapshots(Scratch):
+    """./dev snapshot's own checks; saving and restoring need docker, so they were checked by hand."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.root / "shop"
+        new.create("shop", self.project, new.Stack(snapshots=True), register=False)
+
+    def test_syntax_and_logs(self):
+        self.assertEqual(subprocess.run([BASH, "-n", str(self.project / "dev")]).returncode, 0)
+        r = self.dev(self.project, "config.logs")
+        self.assertEqual([s["id"] for s in json.loads(r.stdout)], ["containers", "web", "db", "garage"])
+
+    def test_usage_errors(self):
+        for args in (("snapshot", "frob"), ("snapshot", "save", "unquoted", "words"), ("snapshot", "delete"),
+                     ("snapshot", "restore")):
+            r = self.dev(self.project, *args)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertIn("snapshot", r.stderr)
+
+    def test_messages_keep_their_commas(self):
+        dev = (self.project / "dev").read_text()
+        funcs = "\n".join(line for line in dev.splitlines() if line.startswith(("encode_note", "decode_notes")))
+        script = funcs + '\nn="$(encode_note "Before v3.3, 100% sure")"; echo "$n"; echo "$n" | decode_notes'
+        out = subprocess.run([BASH, "-c", script], capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual(out, ["Before v3.3%2C 100%25 sure", "Before v3.3, 100% sure"])
 
 
 if __name__ == "__main__":

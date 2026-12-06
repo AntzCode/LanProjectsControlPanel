@@ -843,7 +843,8 @@ def cmd_add(reg: Registry, args) -> int:
 def cmd_new(reg: Registry, args) -> int:
     import lpcp_new as new  # it imports this module
     stack = new.Stack(php=args.php, mysql=None if args.no_mysql else args.mysql,
-                      phpmyadmin=not (args.no_phpmyadmin or args.no_mysql), docroot=args.docroot)
+                      phpmyadmin=not (args.no_phpmyadmin or args.no_mysql), snapshots=args.snapshots,
+                      docroot=args.docroot)
     made = new.create(args.name, args.dir, stack, register=not args.no_register)
     print(f"created {stack.summary()} in {made.directory}")
     for rel in made.written:
@@ -992,7 +993,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--up", help="start command; {bind} {host} {url} {name} are filled in "
                    "(default './dev up --bind={bind}')")
     p.add_argument("--down", help="stop command (default './dev down')")
-    p = sub.add_parser("new", help="create a project (PHP + Apache, MySQL, phpMyAdmin) in a folder and register it")
+    p = sub.add_parser("new", help="create a project (PHP + Apache, MySQL, phpMyAdmin, snapshots) in a folder "
+                                   "and register it")
     p.add_argument("name", help="its subdomain: served at <name>.localhost")
     p.add_argument("dir", help="the project folder (created if missing; must not have a compose file, ./dev or docker/)")
     import lpcp_new as new
@@ -1002,6 +1004,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"MySQL version (default {new.DEFAULT_MYSQL})")
     p.add_argument("--no-mysql", action="store_true", help="no database (and so no phpMyAdmin)")
     p.add_argument("--no-phpmyadmin", action="store_true", help="leave out phpMyAdmin")
+    p.add_argument("--snapshots", action="store_true",
+                   help="add Garage + restic and `./dev snapshot list|save|delete|restore` (files and database)")
     p.add_argument("--docroot", default="public", help="the web root inside the project folder (default public)")
     p.add_argument("--no-register", action="store_true", help="only write the files; don't register it")
     p = sub.add_parser("rm", help="unregister a project")

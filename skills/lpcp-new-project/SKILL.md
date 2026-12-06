@@ -29,6 +29,7 @@ If that fails (the skill was copied, not linked), ask the user where the LanProj
 | PHP version | `--php X.Y` | shown by `--help` |
 | MySQL version, or none | `--mysql X.Y` / `--no-mysql` | shown by `--help` |
 | phpMyAdmin | on with MySQL; `--no-phpmyadmin` | on |
+| Snapshots (Garage + restic, `./dev snapshot`) | `--snapshots` | off: add only when asked for snapshots or backups |
 | Web root inside the folder | `--docroot public` | `public` |
 | Only write files, don't register | `--no-register` | registers |
 
@@ -55,7 +56,8 @@ It writes:
 | `docker/php/php.ini` | development PHP settings, mounted |
 | `docker/apache/vhost.conf` | the site: DocumentRoot is the web root; `HTTPS=on` behind lpcp's proxy |
 | `docker/mysql/my.cnf` | utf8mb4 defaults, mounted |
-| `dev` | `up [--bind=IP\|--lan] [--host=NAME]`, `down`, `restart`, `build`, `logs`, `shell`, `mysql`, `launch`, `config.launchers`, `config.logs` |
+| `docker/garage/garage.toml`, `docker/restic/env`, `docker/restic/excludes` | with `--snapshots`: Garage's config, restic's repository, password and keys (made per project), and what snapshots leave out (`.git`) |
+| `dev` | `up [--bind=IP\|--lan] [--host=NAME]`, `down`, `restart`, `build`, `logs`, `shell`, `mysql`, `launch`, `config.launchers`, `config.logs`; with `--snapshots`, `snapshot list\|save\|delete\|restore` |
 | `<docroot>/index.php` | a start page showing PHP and MySQL versions (only if the web root didn't exist) |
 
 Ports: web `80` on the project's address; MySQL `3306` and phpMyAdmin `8080` on its private address
@@ -87,6 +89,23 @@ Leave it running only if the user asked to start it; otherwise `"$LPCP/dev" down
 - A new service (redis, mailpit, ...) goes in `compose.yaml` with its ports on `${PRIVATE_BIND:-127.0.0.1}`
   (or none). For the rest of lpcp's contract (launchers, log sources, the front door), use the
   `lpcp-docker-projects` skill.
+
+## Snapshots
+
+With `--snapshots`, the project folder (less `docker/restic/excludes`) and its database are saved to the
+project's own Garage:
+
+```bash
+./dev snapshot save "Before upgrade to v3.3"   # quote the message: one argument
+./dev snapshot list
+./dev snapshot restore <ID|latest> --yes       # replaces files and database; saves the current state first
+./dev snapshot delete <ID>...
+```
+
+Before risky work (an upgrade, a migration, a bulk edit) in such a project, offer to save a snapshot. Never
+restore or delete a snapshot unless the user asked for that one: a restore deletes files added since. Without
+a terminal, `restore` needs `--yes`. Snapshots live in the project's volumes, so `docker compose down -v`
+deletes them too.
 
 ## Don't
 

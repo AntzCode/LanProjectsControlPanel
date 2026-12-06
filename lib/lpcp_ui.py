@@ -729,6 +729,9 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             mysql.append("none", "No database")
             mysql.set_active_id(new.DEFAULT_MYSQL)
             pma = Gtk.CheckButton(label="phpMyAdmin", active=True)
+            snapshots = Gtk.CheckButton(label="Snapshots (Garage + restic)", active=False)
+            snapshots.set_tooltip_text("./dev snapshot save \"message\", list, delete and restore: "
+                                       "the project's files and database")
             docroot = Gtk.Entry(text="public", activates_default=True)
             docroot.set_tooltip_text("The folder Apache serves, inside the project folder")
             start = Gtk.CheckButton(label="Start it when it's created", active=True)
@@ -736,7 +739,7 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             error.set_no_show_all(True)
 
             rows = (("Folder", folder), ("Subdomain", name_box), ("Web server", php), ("Database", mysql),
-                    ("", pma), ("Web root", docroot), ("", start))
+                    ("", pma), ("", snapshots), ("Web root", docroot), ("", start))
             for n, (label, widget) in enumerate(rows):
                 grid.attach(Gtk.Label(label=label, xalign=1), 0, n, 1, 1)
                 grid.attach(widget, 1, n, 1, 1)
@@ -758,6 +761,7 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 db = mysql.get_active_id()
                 stack = new.Stack(php=php.get_active_id(), mysql=None if db == "none" else db,
                                   phpmyadmin=pma.get_active() and db != "none",
+                                  snapshots=snapshots.get_active(),
                                   docroot=docroot.get_text().strip())
                 try:
                     if not folder.get_filename():

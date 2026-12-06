@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 AntzCode
-"""Create a new project from a stack (PHP + Apache, MySQL, phpMyAdmin) and register it with lpcp.
+"""Create a new project from a stack (PHP + Apache, MySQL, phpMyAdmin, snapshots) and register it with lpcp.
 
 `./dev new <name> <dir> ...` and the panel's "New project" form both call create(). It writes:
 
   compose.yaml              the services, following lpcp's contract: the web port on ${BIND:-127.0.0.1},
                             private ports (MySQL, phpMyAdmin) on ${PRIVATE_BIND:-127.0.0.1}
-  docker/                   the web image's Dockerfile, php.ini, Apache's vhost and MySQL's my.cnf
+  docker/                   the web image's Dockerfile, php.ini, Apache's vhost and MySQL's my.cnf; with
+                            snapshots, Garage's garage.toml and restic's env and excludes
   dev                       up/down/logs/... with --bind, --lan and --host, launch and config.launchers/logs
   <docroot>/index.php       a start page, only when the web root doesn't exist yet
 
@@ -17,6 +18,7 @@ check passes, and no existing file is overwritten. Each service is one entry in 
 from __future__ import annotations
 
 import re
+import secrets
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -31,6 +33,8 @@ DEFAULT_PHP = "8.4"
 DEFAULT_MYSQL = "8.4"
 PHPMYADMIN_IMAGE = "phpmyadmin:5"
 PHPMYADMIN_PORT = 8080          # on the project's private address, like MySQL's 3306
+GARAGE_IMAGE = "dxflrs/garage:v2.4.1"   # snapshots: S3 storage, on the project's network only (no ports)
+RESTIC_IMAGE = "restic/restic:0.20.0"   # snapshots: the backup tool, run by ./dev snapshot
 EXISTING = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml", "dev", "docker")
 
 
@@ -39,6 +43,7 @@ class Stack:
     php: str = DEFAULT_PHP
     mysql: str | None = DEFAULT_MYSQL   # None: no database
     phpmyadmin: bool = True
+    snapshots: bool = False             # Garage + restic, and ./dev snapshot
     docroot: str = "public"             # the web root, relative to the project folder
 
     def check(self) -> None:
@@ -60,6 +65,8 @@ class Stack:
             parts.append(f"MySQL {self.mysql}")
         if self.phpmyadmin:
             parts.append("phpMyAdmin")
+        if self.snapshots:
+            parts.append("snapshots (Garage + restic)")
         return ", ".join(parts)
 
 
@@ -146,6 +153,66 @@ PHPMYADMIN_SERVICE = """\
     depends_on:
       db:
         condition: service_healthy
+"""
+
+GARAGE_SERVICE = """\
+  garage:                                                # snapshot storage: S3, reachable only by restic
+    image: @@IMAGE@@
+    volumes:
+      - ./docker/garage/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 2s
+      retries: 30
+"""
+
+RESTIC_SERVICE = """\
+  restic:                                                # ./dev snapshot runs it; `up` doesn't start it
+    image: @@IMAGE@@
+    profiles: ["tools"]
+    hostname: @@NAME@@                                   # the snapshots' host
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"          # restored files stay yours
+    env_file: docker/restic/env
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./:/project
+      - ./docker/restic/excludes:/excludes:ro
+      - /etc/localtime:/etc/localtime:ro                 # snapshot times in your time zone
+"""
+
+GARAGE_TOML = """\
+# Garage: one node, storing this project's snapshots in the volumes garage-meta and garage-data.
+# No ports are published: only restic, on the project's network, reaches it. ./dev snapshot sets it up.
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "127.0.0.1:3901"
+rpc_secret = "@@RPC_SECRET@@"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "[::]:3900"
+"""
+
+RESTIC_ENV = """\
+# restic's settings for ./dev snapshot (read by compose and by ./dev). Made for this project; development only.
+# Changing them after the first snapshot loses access to the snapshots already saved.
+RESTIC_REPOSITORY=s3:http://garage:3900/snapshots
+RESTIC_PASSWORD=@@PASSWORD@@
+AWS_ACCESS_KEY_ID=@@KEY_ID@@
+AWS_SECRET_ACCESS_KEY=@@SECRET@@
+AWS_DEFAULT_REGION=garage
+"""
+
+RESTIC_EXCLUDES = """\
+# What snapshots leave out of the project folder: restic patterns, one per line. The project folder is
+# /project; a pattern without a leading / matches at any depth. Restoring a snapshot leaves these alone too.
+/project/.git
 """
 
 COMPOSE = """\
@@ -243,6 +310,133 @@ $h = function ($s) { return htmlspecialchars((string) $s, ENT_QUOTES); };
 </ul>
 """
 
+SNAPSHOT_FUNCS = r"""
+# ---- snapshots: restic, saving to this project's own Garage (volumes garage-meta and garage-data).
+# A snapshot is the project folder (less docker/restic/excludes)@@DB_WHAT@@.
+garage_cli() { docker compose exec -T -e RUST_LOG=warn garage /garage "$@"; }
+run_opts=()
+restic_run() { docker compose --progress quiet run --rm --no-deps -T "${run_opts[@]}" restic "$@"; }
+tmp=""
+cleanup() { [[ -z "$tmp" ]] || rm -rf "$tmp"; }
+trap cleanup EXIT
+
+start_service() {
+  local out
+  out="$(docker compose up -d --wait "$1" 2>&1)" || { echo "$out" >&2; exit 1; }
+}
+
+snapshot_ready() {
+  start_service garage
+  set -a; source docker/restic/env; set +a
+  if ! garage_cli bucket info snapshots >/dev/null 2>&1 || ! garage_cli key info restic >/dev/null 2>&1; then
+    echo "setting up snapshot storage (once)" >&2
+    if [[ "$(garage_cli layout show 2>/dev/null)" == *"layout version: 0"* ]]; then
+      local node
+      node="$(garage_cli node id -q)"
+      # The capacity only weighs nodes against each other; with one node it limits nothing.
+      garage_cli layout assign -z local -c 100G "${node%%@*}" >/dev/null
+      garage_cli layout apply --version 1 >/dev/null
+    fi
+    garage_cli key info restic >/dev/null 2>&1 \
+      || garage_cli key import --yes -n restic "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >/dev/null
+    garage_cli bucket info snapshots >/dev/null 2>&1 || garage_cli bucket create snapshots >/dev/null
+    garage_cli bucket allow --read --write --owner snapshots --key restic >/dev/null
+  fi
+  restic_run cat config >/dev/null 2>&1 || restic_run init >/dev/null
+}
+
+# Messages are restic tags, which can't hold commas: stored as %2C, shown as commas.
+encode_note() { local s=${1//%/%25}; printf '%s' "${s//,/%2C}"; }
+decode_notes() { sed 's/%2C/,/g; s/%25/%/g'; }
+
+snapshot_save() {
+  local note="${1:-}" rc=0 args=(backup --exclude-file /excludes /project)
+  [[ -n "$tmp" ]] || tmp="$(mktemp -d)"
+@@DB_DUMP@@  [[ -z "$note" ]] || args+=(--tag "$(encode_note "$note")")
+  run_opts=(-v "$tmp/dump:/dump:ro")
+  mkdir -p "$tmp/dump"
+  restic_run "${args[@]}" || rc=$?
+  run_opts=()
+  if (( rc == 3 )); then
+    echo "warning: some files couldn't be read (see above); the snapshot has the rest" >&2
+  elif (( rc != 0 )); then
+    exit "$rc"
+  fi
+}
+
+snapshot_restore() {
+  local id="" yes="" answer
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --yes|-y) yes=1; shift ;;
+      -*) echo "unknown option: $1" >&2; exit 2 ;;
+      *) [[ -z "$id" ]] || snapshot_usage; id="$1"; shift ;;
+    esac
+  done
+  [[ -n "$id" ]] || snapshot_usage
+  snapshot_ready
+  if [[ "$id" == latest ]]; then
+    # Its own ID, so it still names the same snapshot once the current state is saved.
+    id="$(restic_run snapshots --json --latest 1 2>/dev/null | grep -o '"short_id":"[0-9a-f]*"' | tail -n 1 \
+          | cut -d'"' -f4)" || true
+  elif ! restic_run cat snapshot "$id" >/dev/null 2>&1; then
+    id=""
+  fi
+  if [[ -z "$id" ]]; then
+    echo "no such snapshot: see ./dev snapshot list" >&2; exit 1
+  fi
+  if [[ -z "$yes" ]]; then
+    if [[ ! -t 0 ]]; then
+      echo "restore replaces the project's files@@DB_AND@@ with snapshot $id: add --yes to confirm" >&2; exit 2
+    fi
+    read -r -p "Replace the project's files@@DB_AND@@ with snapshot $id? The current state is saved as a snapshot first. [y/N] " answer
+    [[ "$answer" == [yY]* ]] || { echo "nothing restored"; exit 1; }
+  fi
+  echo "saving the current state first"
+  snapshot_save "Before restoring $id"
+  # The restore reads the project folder alone, so the same patterns, less their /project prefix, keep what
+  # snapshots leave out (such as .git) from being deleted.
+  sed -E 's#^(!?)/project/#\1/#' docker/restic/excludes > "$tmp/restore-excludes"
+  run_opts=(-v "$tmp/restore-excludes:/restore-excludes:ro")
+  restic_run restore "$id:/project" --target /project --delete --exclude-file /restore-excludes
+  run_opts=()
+@@DB_RESTORE@@  echo "restored $id"
+}
+
+snapshot_usage() {
+  echo 'usage: ./dev snapshot list | save ["MESSAGE"] | delete ID... | restore ID [--yes]' >&2
+  exit 2
+}
+
+cmd_snapshot() {
+  local what="${1:-list}"
+  shift || true
+  case "$what" in
+    list|ls)  snapshot_ready; restic_run snapshots --compact "$@" | decode_notes ;;
+    save)     if [[ $# -gt 1 ]]; then echo 'quote the message: ./dev snapshot save "Before upgrade to v3.3"' >&2; exit 2; fi
+              snapshot_ready; snapshot_save "${1:-}" ;;
+    delete|rm) [[ $# -gt 0 ]] || snapshot_usage; snapshot_ready; restic_run forget --prune "$@" ;;
+    restore)  snapshot_restore "$@" ;;
+    *)        snapshot_usage ;;
+  esac
+}
+"""
+
+SNAPSHOT_DB_DUMP = r"""  start_service db
+  mkdir -p "$tmp/dump"
+  docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --databases "$MYSQL_DATABASE" \
+    --add-drop-database --single-transaction --routines --triggers --events' > "$tmp/dump/db.sql"
+  args+=(/dump)
+"""
+
+SNAPSHOT_DB_RESTORE = r"""  if restic_run dump "$id" /dump/db.sql > "$tmp/restore.sql" 2>/dev/null; then
+    start_service db
+    docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot' < "$tmp/restore.sql"
+  else
+    echo "this snapshot has no database: the database is unchanged" >&2
+  fi
+"""
+
 DEV = r"""#!/usr/bin/env bash
 # @@SUMMARY@@. Created by LanProjectsControlPanel's `./dev new`; works without it.
 #
@@ -251,7 +445,7 @@ DEV = r"""#!/usr/bin/env bash
 #   ./dev up --lan                  the web port on every address (0.0.0.0), for phones and tablets
 #   ./dev up --host=example.loc     answer to example.loc (combines with the above)
 #   ./dev down | restart | build | logs [service] | shell [-c CMD]@@MYSQL_USAGE@@
-#   ./dev launch [--app=NAME] [--print]    open the site@@PMA_USAGE@@
+#   ./dev launch [--app=NAME] [--print]    open the site@@PMA_USAGE@@@@SNAPSHOT_USAGE@@
 #   ./dev config.launchers | config.logs   what lpcp's control panel shows for this project
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -315,7 +509,7 @@ config_launchers() {
 config_logs() {
   cat <<'EOF'
 [{"id":"containers","title":"All containers","cmd":"docker compose logs -f --tail=200"},
- {"id":"web","title":"Apache and PHP","cmd":"docker compose logs -f --tail=200 web"}@@DB_LOG@@]
+ {"id":"web","title":"Apache and PHP","cmd":"docker compose logs -f --tail=200 web"}@@DB_LOG@@@@GARAGE_LOG@@]
 EOF
 }
 
@@ -355,6 +549,7 @@ cmd_launch() {
   fi
 }
 
+@@SNAPSHOT_FUNCS@@
 up() {
   docker compose up -d --build --wait
   echo "http://${host:-${bind:-127.0.0.1}}/  (listening on ${BIND:-127.0.0.1})"
@@ -370,11 +565,11 @@ case "$cmd" in
   build)            docker compose build --pull ;;
   logs)             exec docker compose logs -f "$@" ;;
   shell)            exec docker compose exec "${tty[@]}" web bash "$@" ;;
-@@MYSQL_CMD@@  launch)           cmd_launch "$@" ;;
+@@MYSQL_CMD@@@@SNAPSHOT_CMD@@  launch)           cmd_launch "$@" ;;
   config.launchers) config_launchers ;;
   config.logs)      config_logs ;;
   config.*)         echo "unknown config key: ${cmd#config.}" >&2; exit 2 ;;
-  *) echo "usage: ./dev up [--bind=IP | --lan] [--host=NAME] | down | restart | build | logs | shell@@MYSQL_WORD@@ | launch" >&2
+  *) echo "usage: ./dev up [--bind=IP | --lan] [--host=NAME] | down | restart | build | logs | shell@@MYSQL_WORD@@@@SNAPSHOT_WORD@@ | launch" >&2
      exit 2 ;;
 esac
 """
@@ -392,9 +587,14 @@ def plan(name: str, stack: Stack) -> dict[str, str]:
         services.append(render(DB_SERVICE, mysql=stack.mysql))
     if pma:
         services.append(render(PHPMYADMIN_SERVICE, image=PHPMYADMIN_IMAGE, port=str(PHPMYADMIN_PORT)))
+    snaps = stack.snapshots
+    if snaps:
+        services.append(render(GARAGE_SERVICE, image=GARAGE_IMAGE))
+        services.append(render(RESTIC_SERVICE, image=RESTIC_IMAGE, name=name))
+    volumes = (["db-data"] if db else []) + (["garage-meta", "garage-data"] if snaps else [])
     files = {
         "compose.yaml": render(COMPOSE, summary=stack.summary(), name=name, services="\n".join(services),
-                               volumes="\nvolumes:\n  db-data:\n" if db else ""),
+                               volumes="\nvolumes:\n" + "".join(f"  {v}:\n" for v in volumes) if volumes else ""),
         "docker/php/Dockerfile": render(DOCKERFILE, php=stack.php),
         "docker/php/php.ini": PHP_INI,
         "docker/apache/vhost.conf": render(VHOST, docroot=stack.docroot.strip("/")),
@@ -408,10 +608,24 @@ def plan(name: str, stack: Stack) -> dict[str, str]:
             pma_usage=", or --app=phpmyadmin" if pma else "",
             pma_launcher="phpmyadmin|Open phpMyAdmin|db\n" if pma else "",
             pma_url=f'    phpmyadmin) echo "http://$(private_address):{PHPMYADMIN_PORT}/" ;;\n' if pma else "",
-            pma_up=f'  echo "phpMyAdmin: http://${{PRIVATE_BIND:-127.0.0.1}}:{PHPMYADMIN_PORT}/"\n' if pma else ""),
+            pma_up=f'  echo "phpMyAdmin: http://${{PRIVATE_BIND:-127.0.0.1}}:{PHPMYADMIN_PORT}/"\n' if pma else "",
+            snapshot_usage='\n#   ./dev snapshot list | save ["MESSAGE"] | delete ID... | restore ID [--yes]' if snaps else "",
+            snapshot_funcs=render(SNAPSHOT_FUNCS, db_what=" and the database" if db else "",
+                                  db_and=" and database" if db else "",
+                                  db_dump=SNAPSHOT_DB_DUMP if db else "",
+                                  db_restore=SNAPSHOT_DB_RESTORE if db else "") if snaps else "",
+            snapshot_cmd='  snapshot)         cmd_snapshot "$@" ;;\n' if snaps else "",
+            snapshot_word=" | snapshot" if snaps else "",
+            garage_log=(',\n {"id":"garage","title":"Garage (snapshots)",'
+                        '"cmd":"docker compose logs -f --tail=200 garage"}') if snaps else ""),
     }
     if db:
         files["docker/mysql/my.cnf"] = MY_CNF
+    if snaps:
+        files["docker/garage/garage.toml"] = render(GARAGE_TOML, rpc_secret=secrets.token_hex(32))
+        files["docker/restic/env"] = render(RESTIC_ENV, password=secrets.token_urlsafe(24),
+                                            key_id="GK" + secrets.token_hex(12), secret=secrets.token_hex(32))
+        files["docker/restic/excludes"] = RESTIC_EXCLUDES
     return files
 
 

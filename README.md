@@ -120,7 +120,9 @@ or set `https = false` for plain `http://`.)
 ```
 
 A PHP + Apache project with MySQL and phpMyAdmin (PHP 7.4 to 8.6, MySQL 5.6 to 8.4), its `docker/` folder,
-`compose.yaml` and `./dev` written for you and registered with the panel.
+`compose.yaml` and `./dev` written for you and registered with the panel. Add `--snapshots` for
+`./dev snapshot save "Before upgrade to v3.3"`, `list`, `restore` and `delete` (files and database, with
+Garage and restic).
 
 ## Making a project play along
 

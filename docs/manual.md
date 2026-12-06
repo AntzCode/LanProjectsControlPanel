@@ -70,7 +70,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 | `./dev logview <site> [--source ID]` | Open its logs in the log viewer window (needs GTK 3 for Python) |
 | `./dev open <site> [--app A] [--item I] [--list]` | Open it: runs its `./dev launch [--app=A] [--item=I]`, or opens its URL when it has no launchers. `--item` picks an entry of a menu launcher. `--list` shows its launchers and their menu items |
 | `./dev add <name> <dir> [options]` | Register a project: `--bind auto\|lan\|IP`, `--port N`, `--host H`, `--no-proxy`, `--url U`, `--up CMD`, `--down CMD` |
-| `./dev new <name> <dir> [options]` | Create a PHP + Apache project in `dir` (MySQL and phpMyAdmin optional) and register it as `<name>`: `--php X.Y`, `--mysql X.Y`, `--no-mysql`, `--no-phpmyadmin`, `--docroot DIR`, `--no-register`. See [New projects](#new-projects) |
+| `./dev new <name> <dir> [options]` | Create a PHP + Apache project in `dir` (MySQL and phpMyAdmin optional) and register it as `<name>`: `--php X.Y`, `--mysql X.Y`, `--no-mysql`, `--no-phpmyadmin`, `--snapshots`, `--docroot DIR`, `--no-register`. See [New projects](#new-projects) |
 | `./dev rm <name>` | Unregister (does not stop it) |
 | `./dev proxy up\|down\|reload\|status` | Control the proxy directly |
 | `./dev trust` | Export Caddy's local CA certificate (see HTTPS) |
@@ -108,7 +108,7 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
 
 - **New project**: the `+` button in the header opens a form for [`./dev new`](#new-projects): a folder
   (the chooser can create one), the subdomain (filled in from the folder's name), the PHP version, the MySQL
-  version or none, phpMyAdmin, the web root, and whether to start it. Create writes the files, registers the
+  version or none, phpMyAdmin, snapshots (off by default), the web root, and whether to start it. Create writes the files, registers the
   project, and its row appears (and starts, if ticked). A problem (a taken name, a folder that already has a
   project) shows in the form, and nothing is written.
 
@@ -277,6 +277,7 @@ below, and registers it as `<name>`, served at `https://<name>.localhost`:
 ```bash
 ./dev new shop ~/Projects/shop --php 7.4 --mysql 5.7     # PHP + Apache, MySQL, phpMyAdmin
 ./dev new site ~/Projects/site --no-mysql                # PHP + Apache only
+./dev new blog ~/Projects/blog --snapshots               # and ./dev snapshot (Garage + restic)
 ./dev up shop
 ```
 
@@ -285,6 +286,7 @@ below, and registers it as `<name>`, served at `https://<name>.localhost`:
 | PHP + Apache (`web`, built from `php:<v>-apache`) | 7.4, 8.0 to 8.6 (default 8.4) | 80 on the project's address |
 | MySQL (`db`) | 5.6, 5.7, 8.0, 8.4 (default 8.4), or none | 3306 on its private address |
 | phpMyAdmin (`phpmyadmin`, logged in as root) | `phpmyadmin:5` | 8080 on its private address |
+| Snapshots, off by default (`garage`, and `restic` run by `./dev snapshot`) | `dxflrs/garage:v2.4.1`, `restic/restic:0.20.0` | none |
 
 It writes `compose.yaml`, a `docker/` folder (the web image's `Dockerfile`, `php.ini`, Apache's `vhost.conf`,
 MySQL's `my.cnf`), a `./dev` (`up`, `down`, `restart`, `build`, `logs`, `shell`, `mysql`, `launch`, `config.launchers`,
@@ -293,6 +295,28 @@ PHP and MySQL versions. Apache runs as your user, so files the app writes stay y
 proxy. The app gets `APP_URL` and `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` (development
 defaults `app`, root password `root`; override any with `DB_*` in a `.env` beside `compose.yaml`). The panel
 shows a site launcher, a phpMyAdmin launcher and log sources for the containers.
+
+### Snapshots
+
+With `--snapshots` (the form's "Snapshots" box), the project gets Garage (S3 storage, in its own volumes
+`garage-meta` and `garage-data`, reachable only on the project's network) and restic, which saves snapshots
+there:
+
+```bash
+./dev snapshot save "Before upgrade to v3.3"   # the project folder and the database (a mysqldump)
+./dev snapshot list                            # ID, time, message, size
+./dev snapshot restore 1fb12ac9                # or latest; asks first (--yes to skip), and saves the current state first
+./dev snapshot delete 1fb12ac9 [ID...]         # and frees their space
+```
+
+A snapshot holds the project folder less `docker/restic/excludes` (`.git` by default), plus the app's database
+when there is one. Restoring puts the folder back as it was, deleting files added since (but not what the
+excludes leave out), and replaces the database with the snapshot's. Before it does, it saves the current state
+as "Before restoring ID", so a restore can itself be undone. The first snapshot command sets up Garage's
+layout, key and bucket and restic's repository; each command starts Garage (and, to save, MySQL) if they
+aren't running. The keys and the restic password are made for each project in `docker/restic/env`.
+Snapshots live in the project's docker volumes: `docker compose down -v` deletes them with the database.
+Messages are restic tags; a comma is stored as `%2C` and shown as a comma.
 
 It refuses, writing nothing, when the name is taken or the folder already has a compose file, `dev` or
 `docker/`, and it never overwrites a file. The versions offered are in `lib/lpcp_new.py` (`PHP_VERSIONS`,
@@ -386,7 +410,7 @@ python3 -m unittest discover -s tests
 
 Covers the registry, address assignment, command templating, URLs, Caddyfile generation, the stats window's
 figures (docker's streamed stats, timestamps, technology labels, volumes, uptimes, gaps), `./dev new` (the
-files it writes and the generated `./dev`'s config keys and options), and the control panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
+files it writes and the generated `./dev`'s config keys, options and snapshot checks), and the control panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
 display are not needed. The log viewer window has its own tests (`tests/test_logview.py`), which need GTK and
 a display and are skipped without them; on a virtual display:
 `xvfb-run -a dbus-run-session -- python3 -m unittest tests.test_logview`.
@@ -423,6 +447,13 @@ Verified by hand on Docker 29 / Compose 5 (2026-11-17), alongside a running Scri
   `./dev mysql` ran SQL from `-e` and from a pipe. The panel's form, driven on a virtual display, refused a
   missing folder, wrote the chosen versions, left out MySQL and phpMyAdmin for "No database", registered the
   project, and started it when asked.
+
+- Snapshots (2026-12-06): on a PHP 8.3 + MySQL 8.0 project, `./dev snapshot save` with a message holding a
+  comma, then changed files, a changed row and a new table; `restore` brought back the files, deleted the new
+  one, kept `.git`, and put the row back and the new table away, after saving the current state. `latest`
+  resolved to the snapshot it named before that save. Without a terminal, `restore` refused without `--yes`.
+  `delete` removed a snapshot. A project with no database saved and restored its files alone, and snapshot
+  commands started Garage on a stopped project.
 
 - Stats window (2026-12-05): a `./dev new` project on 127.0.0.93 with a PHP busy loop showed about 100% CPU;
   the stack's total equalled the sum of its containers, and both agreed with `docker stats --no-stream`. Through
