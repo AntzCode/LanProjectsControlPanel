@@ -6,6 +6,8 @@ Monitor.snapshot() reads the registry, `docker ps` and `docker stats`, and works
   green  one of its containers publishes its web port, and something answers there
   red    its last start from the panel failed, or its web port is published but nothing answers
   off    none of its containers publishes its web port
+A container on the host network publishes nothing: the app binds its own addresses. Its web port counts as
+published on the project's address, since that is where `./dev up --bind=<address>` puts it.
 A container belongs to a project when compose started it from the project's folder (or a folder inside it).
 Actions runs `./dev up <name>` / `./dev down <name>` one at a time in a background thread, logging to
 .state/logs/<name>.log, so the panel and the command line share one code path. Each row also carries the project's
@@ -61,15 +63,18 @@ class Container:
     id: str
     workdir: str
     published: set[tuple[str, int]]
+    host_network: bool = False
 
 
 def parse_ps(output: str) -> list[Container]:
-    """Lines of `docker ps --format '{{.ID}}\\t{{.Label "...working_dir"}}\\t{{.Ports}}'`."""
+    """Lines of `docker ps --format '{{.ID}}\\t{{.Label "...working_dir"}}\\t{{.Ports}}\\t{{.Networks}}'`."""
     out = []
     for line in output.splitlines():
         parts = line.split("\t")
         if len(parts) >= 2 and parts[0]:
-            out.append(Container(parts[0][:12], parts[1], parse_published(parts[2] if len(parts) > 2 else "")))
+            networks = parts[3].split(",") if len(parts) > 3 else []
+            out.append(Container(parts[0][:12], parts[1], parse_published(parts[2] if len(parts) > 2 else ""),
+                                 host_network="host" in networks))
     return out
 
 
@@ -94,9 +99,12 @@ def belongs(workdir: str, project_dir: Path) -> bool:
 
 
 def web_addresses(containers: list[Container], port: int, ip: str | None) -> list[str]:
-    """Where the web port is published, as addresses to probe (0.0.0.0 is probed on the project's address)."""
+    """Where the web port is published, as addresses to probe (0.0.0.0 is probed on the project's address).
+    A container on the host network is probed on the project's address: it publishes nothing to read."""
     out = []
     for c in containers:
+        if c.host_network and (ip or "127.0.0.1") not in out:
+            out.append(ip or "127.0.0.1")
         for host, p in sorted(c.published):
             if p == port:
                 address = (ip or "127.0.0.1") if host in WILDCARDS else host
@@ -188,7 +196,7 @@ class Monitor:
             return Snapshot(error="No projects registered. Add one with: ./dev add <name> <dir>")
         try:
             containers = parse_ps(docker(["ps", "--format",
-                                          f'{{{{.ID}}}}\t{{{{.Label "{LABEL}"}}}}\t{{{{.Ports}}}}']))
+                                          f'{{{{.ID}}}}\t{{{{.Label "{LABEL}"}}}}\t{{{{.Ports}}}}\t{{{{.Networks}}}}']))
         except (lpcp.LpcpError, OSError, subprocess.TimeoutExpired) as e:
             rows = [Row(p.name, "off", "docker is not reachable", "up", None, lpcp.site_url(p, reg.settings))
                     for p in reg.projects.values()]

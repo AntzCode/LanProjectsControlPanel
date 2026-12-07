@@ -113,7 +113,8 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
   project) shows in the form, and nothing is written.
 
 - **The dot** is green when the project's web port is published and answers, red when its last start from the
-  panel failed (or the port is published but nothing answers), and translucent black when it's stopped.
+  panel failed (or the port is published but nothing answers), and translucent black when it's stopped. A
+  container on the host network publishes no ports, so its web port is checked on the project's address.
   Click it to start or stop the project: the panel runs `./dev up <name>` or `./dev down <name>`, one at a time,
   and the dot pulses meanwhile. Hover over the name for the reason, URL and address; click it for the project's
   [stats window](#stats-window).

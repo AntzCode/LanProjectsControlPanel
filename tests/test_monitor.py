@@ -55,6 +55,14 @@ class Parsing(unittest.TestCase):
         self.assertEqual(mon.web_addresses(c, 443, None), ["127.0.0.1"])
         self.assertEqual(mon.web_addresses(c, 80, "127.0.0.2"), [])
 
+    def test_host_network(self):
+        # A host-network container publishes nothing; it is probed on the project's address
+        ps = mon.parse_ps("0123456789ab\t/srv/piki/docker\t\thost\nfedcba987654\t/srv/b\t\tb_default,host2\n")
+        self.assertEqual([c.host_network for c in ps], [True, False])
+        self.assertEqual(mon.web_addresses(ps[:1], 3000, "127.0.0.7"), ["127.0.0.7"])
+        self.assertEqual(mon.web_addresses(ps[:1], 3000, None), ["127.0.0.1"])
+        self.assertEqual(mon.web_addresses(ps[1:], 3000, "127.0.0.7"), [])
+
     def test_state(self):
         self.assertEqual(mon.derive_state(True, True, None)[0], "green")
         self.assertEqual(mon.derive_state(True, True, "start failed")[0], "green")   # running wins
