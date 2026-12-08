@@ -1,6 +1,6 @@
 ---
 name: lpcp-docker-projects
-description: Make a docker/compose project compatible with LanProjectsControlPanel (lpcp), so several projects can run at once on one machine without port conflicts. Use when asked to make a project run side by side with others, to fix port collisions between local projects (web, database or other ports), to add `--bind`, `--lan` or `--host` options to a project's `./dev`, to add `./dev launch` or `./dev config.*` keys such as `config.launchers` (launch buttons in the panel), `config.logs` (log sources for lpcp's log viewer), to register a project with the control panel, or when you see a repo with a `./dev up` script and ports published on 127.0.0.1 or 0.0.0.0.
+description: Make a docker/compose project compatible with LanProjectsControlPanel (lpcp), so several projects can run at once on one machine without port conflicts, or remove one from lpcp with its containers (and optionally its volumes and images). Use when asked to remove, unregister, tear down or destroy an lpcp project, to make a project run side by side with others, to fix port collisions between local projects (web, database or other ports), to add `--bind`, `--lan` or `--host` options to a project's `./dev`, to add `./dev launch` or `./dev config.*` keys such as `config.launchers` (launch buttons in the panel), `config.logs` (log sources for lpcp's log viewer), to register a project with the control panel, or when you see a repo with a `./dev up` script and ports published on 127.0.0.1 or 0.0.0.0.
 ---
 
 # Making a docker project work with LanProjectsControlPanel (lpcp)
@@ -352,6 +352,24 @@ Do all of these. Leave nothing running that wasn't running before.
 9. `git diff` in the project should show only the port addresses, the hostname variable, the option parsing,
    the launch and config commands, and docs.
 
+## Removing a project
+
+From the lpcp repo, always look first, then show the user what it lists:
+
+```bash
+./dev rm <name> --dry-run              # its containers, networks (and with --destroy, volumes and images)
+./dev rm <name>                        # stop and remove its containers and networks, then unregister it
+./dev rm <name> --destroy --yes        # also delete its volumes (databases, snapshots) and images
+```
+
+Plain `rm` keeps the data: volumes, images and the folder stay, and `./dev add` brings it back. Use
+`--destroy` only when the user asked to delete the project's data, and after they've seen the dry run's
+volumes. `--yes` is needed without a terminal; never add it on your own judgment. Images still used by
+another container are kept; others are deleted even if another project's compose file names them (they are
+pulled again). `rm` never deletes the project's folder: if the user wants that gone too, tell them the
+command rather than running it. If `rm` reports a container it couldn't remove, the project stays registered:
+fix the cause and run it again.
+
 ## Don't
 
 - Don't default any port to 0.0.0.0, or publish a port without an address (`"80:80"` means every address).
@@ -363,7 +381,8 @@ Do all of these. Leave nothing running that wasn't running before.
 - Don't add `external` networks, labels, or any dependency on lpcp to the project. A project must start on a
   machine that has never heard of lpcp.
 - Don't let a database or unauthenticated API follow `--lan` or `--bind` onto a network address.
-- Don't stop or restart other projects' running stacks without asking.
+- Don't stop or restart other projects' running stacks without asking, or run `./dev rm --destroy` without
+  the user asking to delete that project's data.
 - Don't edit a real project without being asked. Propose the diff first when the user only asked how it works.
 - Don't print anything but the JSON value on stdout from a `config.*` command, and don't make one start
   containers, call the network, or depend on lpcp.

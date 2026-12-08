@@ -112,7 +112,8 @@ deletes them too.
 - Don't write the files yourself when `./dev new` can, or edit lpcp's `projects.toml` by hand to register.
 - Don't publish any port without an address or on `0.0.0.0`, or change port numbers.
 - Don't overwrite or delete the user's existing files; don't run `docker compose down -v` (it deletes the
-  database) unless asked.
+  database) unless asked. To take a project out of lpcp, see "Removing a project" in the `lpcp-docker-projects`
+  skill (`./dev rm <name> [--destroy]`).
 - Don't install this skill for the user; give them the command:
   `ln -s "<lpcp repo>/skills/lpcp-new-project" ~/.claude/skills/lpcp-new-project`.
 - Don't stage or commit for the user.

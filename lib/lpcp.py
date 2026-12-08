@@ -867,9 +867,8 @@ def unregister(name: str) -> None:
 
 
 def cmd_rm(reg: Registry, args) -> int:
-    unregister(args.name)
-    print(f"removed {args.name} (its containers are untouched; `./dev down {args.name}` first to stop them)")
-    return 0
+    import lpcp_remove  # it imports this module
+    return lpcp_remove.run(reg, args.name, destroy=args.destroy, yes=args.yes, dry_run=args.dry_run)
 
 
 def cmd_proxy(reg: Registry, args) -> int:
@@ -1008,8 +1007,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="add Garage + restic and `./dev snapshot list|save|delete|restore` (files and database)")
     p.add_argument("--docroot", default="public", help="the web root inside the project folder (default public)")
     p.add_argument("--no-register", action="store_true", help="only write the files; don't register it")
-    p = sub.add_parser("rm", help="unregister a project")
+    p = sub.add_parser("rm", help="stop and remove a project's containers and unregister it "
+                                  "(--destroy: its volumes and images too)")
     p.add_argument("name")
+    p.add_argument("--destroy", action="store_true",
+                   help="also delete its volumes (databases, snapshots ...) and images; asks first")
+    p.add_argument("-y", "--yes", action="store_true", help="don't ask (needed for --destroy without a terminal)")
+    p.add_argument("-n", "--dry-run", action="store_true", help="list what it would remove, and stop")
     p = sub.add_parser("proxy", help="control the proxy")
     p.add_argument("action", choices=["up", "down", "reload", "status"])
     sub.add_parser("trust", help="export Caddy's local CA certificate")

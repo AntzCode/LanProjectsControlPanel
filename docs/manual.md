@@ -71,7 +71,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 | `./dev open <site> [--app A] [--item I] [--list]` | Open it: runs its `./dev launch [--app=A] [--item=I]`, or opens its URL when it has no launchers. `--item` picks an entry of a menu launcher. `--list` shows its launchers and their menu items |
 | `./dev add <name> <dir> [options]` | Register a project: `--bind auto\|lan\|IP`, `--port N`, `--host H`, `--no-proxy`, `--url U`, `--up CMD`, `--down CMD` |
 | `./dev new <name> <dir> [options]` | Create a PHP + Apache project in `dir` (MySQL and phpMyAdmin optional) and register it as `<name>`: `--php X.Y`, `--mysql X.Y`, `--no-mysql`, `--no-phpmyadmin`, `--snapshots`, `--docroot DIR`, `--no-register`. See [New projects](#new-projects) |
-| `./dev rm <name>` | Unregister (does not stop it) |
+| `./dev rm <name> [--destroy] [--yes] [--dry-run]` | Stop and remove its containers and networks, then unregister it; volumes, images and the folder stay. `--destroy` also deletes its volumes and images. See [Removing a project](#removing-a-project) |
 | `./dev proxy up\|down\|reload\|status` | Control the proxy directly |
 | `./dev trust` | Export Caddy's local CA certificate (see HTTPS) |
 | `./dev doctor` | Check Docker, the registry, project folders, and anything blocking ports |
@@ -121,7 +121,7 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
 - **A missing project** (its folder was removed, or the `./dev` its start and stop commands use is gone) has
   a bin button in place of its dot, its name struck through, and no launchers; hover over the name for the
   reason. The bin button removes it from `projects.toml` (and forgets its address) after an "Are you
-  sure?" prompt, like `./dev rm <name>`. No files or containers are deleted; the prompt says if any of its
+  sure?" prompt. No files or containers are deleted (`./dev rm <name>` also removes its containers); the prompt says if any of its
   containers still run.
 - **CPU and memory** are summed over the project's running containers, as `docker stats` reports them (CPU in
   percent of one core, memory in GB), and refresh every few seconds. A project's containers are the ones compose
@@ -324,6 +324,32 @@ It refuses, writing nothing, when the name is taken or the folder already has a 
 `MYSQL_VERSIONS`); more services (redis, node, ...) are new entries there. The
 [`lpcp-new-project`](../skills/lpcp-new-project/SKILL.md) skill teaches a coding agent to use it.
 
+## Removing a project
+
+```bash
+./dev rm shop --dry-run        # what it would remove
+./dev rm shop                  # stop and remove its containers and networks, then unregister it
+./dev rm shop --destroy        # and delete its volumes (databases, snapshots ...) and images; asks first
+```
+
+A project's containers are the ones compose started from its folder or a folder inside it (as the panel counts
+them), except those of another registered project nested inside it. They work even when the folder is gone.
+Running containers are stopped first (`docker stop`, so databases shut down cleanly), then removed with their
+compose networks. Without `--destroy`, the volumes and images stay: `./dev add` and `./dev up` bring the
+project back with its data.
+
+`--destroy` also deletes:
+
+- the volumes compose created for the project (labeled with its compose project). An `external` volume isn't
+  one, and anonymous volumes go with their containers;
+- its images: the containers' and the compose file's, built or pulled. Docker keeps an image another container
+  still uses, and `rm` says so. One that no container uses is deleted even if another project's compose file
+  names it, and is pulled again when that project starts.
+
+It asks before deleting; `--yes` skips the question, and is needed when there's no terminal. The project's folder is
+never touched. If a container can't be removed, the project stays registered so the command can be run again.
+Afterwards the proxy drops its route.
+
 ## Making a project compatible
 
 The contract is small, and a project that follows it still runs on its own without this tool:
@@ -411,7 +437,8 @@ python3 -m unittest discover -s tests
 
 Covers the registry, address assignment, command templating, URLs, Caddyfile generation, the stats window's
 figures (docker's streamed stats, timestamps, technology labels, volumes, uptimes, gaps), `./dev new` (the
-files it writes and the generated `./dev`'s config keys, options and snapshot checks), and the control panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
+files it writes and the generated `./dev`'s config keys, options and snapshot checks), `./dev rm` (which
+containers, networks, volumes and images belong to a project, nesting, confirmation), and the control panel's logic (reading docker's output, project states, the launcher, log sources and streams). Docker, GTK and a
 display are not needed. The log viewer window has its own tests (`tests/test_logview.py`), which need GTK and
 a display and are skipped without them; on a virtual display:
 `xvfb-run -a dbus-run-session -- python3 -m unittest tests.test_logview`.
@@ -455,6 +482,14 @@ Verified by hand on Docker 29 / Compose 5 (2026-11-17), alongside a running Scri
   resolved to the snapshot it named before that save. Without a terminal, `restore` refused without `--yes`.
   `delete` removed a snapshot. A project with no database saved and restored its files alone, and snapshot
   commands started Garage on a stopped project.
+
+- `./dev rm` (2026-12-08): on a scratch registry, a running PHP + MySQL + phpMyAdmin + snapshots project with a
+  second project nested in its folder. `--dry-run` listed the first one's 4 containers, its network, and with
+  `--destroy`, its 3 volumes and 5 images, leaving out the nested project's container. Without a terminal,
+  `--destroy` refused without `--yes`. With it, it stopped and removed the containers, the network and the
+  volumes, deleted the built image and restic's, and kept MySQL's, phpMyAdmin's and Garage's (other projects'
+  containers use them). Then it unregistered the project and left its folder. A plain `rm` of the nested project,
+  after its folder was moved away, still found and removed its running container and network, and kept its image.
 
 - Stats window (2026-12-05): a `./dev new` project on 127.0.0.93 with a PHP busy loop showed about 100% CPU;
   the stack's total equalled the sum of its containers, and both agreed with `docker stats --no-stream`. Through

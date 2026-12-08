@@ -105,6 +105,7 @@ cd LanProjectsControlPanel
 
 ./dev up                             # start them all, each on its own address
 ./dev ls                             # addresses, URLs and what's running
+./dev rm blog [--destroy]            # remove its containers and unregister it (--destroy: its volumes and images too)
 ./dev ui --tray                      # optional: the control panel, in your tray
 ```
 
