@@ -2,6 +2,8 @@
 # Copyright (C) 2026 AntzCode
 """The panel's logic (no GTK, no display, no docker: docker's output is faked)."""
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -408,6 +410,51 @@ class TrayAnchor(unittest.TestCase):
     def test_panel_positions(self):
         import lpcp_ui
         self.assertEqual([lpcp_ui.SIDES[n] for n in range(4)], ["left", "right", "top", "bottom"])
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class GitChanges(unittest.TestCase):
+    def test_parse(self):
+        out = "\0".join(["M  staged.txt", " M edited.txt", "MM both.txt", "?? new.txt",
+                         "R  renamed.txt", "old-name.txt", "A  added.txt", ""])
+        c = mon.parse_git_status(out)
+        self.assertEqual((c.files, c.staged, c.unstaged, c.untracked), (6, 4, 2, 1))
+        self.assertEqual(c.describe(), "6 files with changes not committed: 4 staged, 2 not staged, 1 new (untracked)")
+        self.assertEqual(mon.parse_git_status("").files, 0)
+        self.assertEqual(mon.parse_git_status(" M a\0").describe(), "1 file with changes not committed: 1 not staged")
+
+    def test_a_real_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "site").mkdir(parents=True)
+            env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"}
+            git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env)
+            git("init", "-q")
+            (repo / "site" / "a.txt").write_text("a")
+            (repo / "other.txt").write_text("o")
+            git("add", ".")
+            git("commit", "-q", "-m", "x")
+            self.assertEqual(mon.git_changes(repo).files, 0)
+            (repo / "site" / "a.txt").write_text("changed")
+            (repo / "site" / "b.txt").write_text("new")
+            (repo / "other.txt").write_text("changed")              # outside the project's folder
+            c = mon.git_changes(repo / "site")                      # a project in a subfolder of a repository
+            self.assertEqual((c.files, c.unstaged, c.untracked), (2, 1, 1))
+            git("add", "site/a.txt")
+            self.assertEqual(mon.git_changes(repo / "site").staged, 1)
+            self.assertFalse((repo / ".git" / "index.lock").exists())
+            self.assertIsNone(mon.git_changes(Path(tmp)))           # not a repository
+            self.assertIsNone(mon.git_changes(Path(tmp) / "gone"))
+
+    def test_asked_at_most_every_few_seconds(self):
+        monitor = mon.Monitor()
+        project = lpcp.Project("shop", Path("/srv/shop"), "shop.localhost")
+        with mock.patch.object(mon, "git_changes", return_value=mon.Changes(1, 0, 1, 0)) as ask, \
+                mock.patch.object(mon.time, "monotonic", side_effect=[100.0, 105.0, 100.0 + mon.GIT_EVERY + 1]):
+            for _ in range(3):
+                monitor.changes(project)
+        self.assertEqual(ask.call_count, 2)
 
 
 class Gauge(unittest.TestCase):

@@ -87,6 +87,7 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 ripzee                                (CPU) (MEM)  [+] [clear]
 ─────────────────────────────────────────────────────────────────
 ●  nan                             [open]  (112) (1.4)
+● 🧹 crm                                     (3) (0.2)
 ●  st                       [site] [data]   (40) (3.2)
 ```
 
@@ -125,6 +126,11 @@ ripzee                                (CPU) (MEM)  [+] [clear]
   reason. The bin button removes it from `projects.toml` (and forgets its address) after an "Are you
   sure?" prompt. No files or containers are deleted (`./dev rm <name>` also removes its containers); the prompt says if any of its
   containers still run.
+- **Uncommitted changes**: an amber broom beside the dot, pushing the name right, while git has changes not
+  committed in the project's folder: staged, not staged, or new files git doesn't track yet (ignored files don't count). Hover over it for
+  how many files, and of which kind. A project in a subfolder of a repository counts only its own folder's
+  changes; one that isn't in a repository never shows it. git is asked at most every 10 seconds, with
+  `--no-optional-locks`, so it never holds the index lock while you work.
 - **CPU and memory** are two gauges like the header's, summed over the project's running containers as
   `docker stats` reports them, and refresh every few seconds. A gauge's arc is the project's share of what all
   running LPCP projects use together: of three busy projects, the busiest has the longest arc, however much of

@@ -124,6 +124,66 @@ def derive_state(published: bool, answering: bool, failure: str | None) -> tuple
     return "off", "stopped"
 
 
+# --------------------------------------------------------------------------- uncommitted changes
+
+GIT_EVERY = 10.0        # seconds between asking git about a project's changes
+GIT_TIMEOUT = 5.0
+
+
+@dataclass
+class Changes:
+    """Files with changes git hasn't committed, in the project's folder. A file both staged and changed again
+    counts in both staged and unstaged, but once in files."""
+    files: int = 0
+    staged: int = 0
+    unstaged: int = 0
+    untracked: int = 0
+
+    def describe(self) -> str:
+        parts = [f"{n} {what}" for n, what in ((self.staged, "staged"), (self.unstaged, "not staged"),
+                                                (self.untracked, "new (untracked)")) if n]
+        s = "" if self.files == 1 else "s"
+        return f"{self.files} file{s} with changes not committed: {', '.join(parts)}"
+
+
+def parse_git_status(output: str) -> Changes:
+    """`git status --porcelain=v1 -z` -> counts. Each entry is 'XY path'; a rename or copy is followed by its
+    old path as a separate entry. X is the index (staged), Y the working tree (not staged)."""
+    out = Changes()
+    entries = output.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        x, y = entry[0], entry[1]
+        if x in "RC":
+            i += 1                              # skip the old path
+        if x == "?" and y == "?":
+            out.untracked += 1
+        elif x == "!":
+            continue                            # ignored files (not listed unless asked)
+        else:
+            out.staged += x != " "
+            out.unstaged += y != " "
+        out.files += 1
+    return out
+
+
+def git_changes(folder: Path) -> Changes | None:
+    """What git hasn't committed in the folder (the project's part of the repository it is in); None when it
+    isn't in a git repository, or git can't say. Never takes git's index lock, so it can't get in the way of an
+    editor or a commit."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "-C", str(folder), "status", "--porcelain=v1", "-z",
+                            "--untracked-files=normal", "--", "."],
+                           capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_git_status(r.stdout) if r.returncode == 0 else None
+
+
 # --------------------------------------------------------------------------- snapshot
 
 @dataclass
@@ -141,6 +201,7 @@ class Row:
     launchers: list[lpcp.Launcher] = field(default_factory=list)   # its launch buttons, the default first
     launcher_error: str | None = None   # its config.launchers answered with something invalid
     missing: str | None = None  # why it can't be run any more: its folder or ./dev is gone (lpcp.missing)
+    changes: Changes | None = None  # git: files not committed; None when not a repository (or not read yet)
 
 
 @dataclass
@@ -163,6 +224,17 @@ class Monitor:
     def __init__(self, failures: dict[str, str] | None = None):
         self.failures = failures if failures is not None else {}
         self._launchers: dict[str, tuple] = {}      # name -> (key, launchers, error)
+        self._changes: dict[str, tuple] = {}        # name -> (folder, when read, Changes or None)
+
+    def changes(self, p: lpcp.Project) -> Changes | None:
+        """The project's uncommitted changes, asked of git at most every GIT_EVERY seconds."""
+        cached = self._changes.get(p.name)
+        now = time.monotonic()
+        if cached and cached[0] == p.dir and now - cached[1] < GIT_EVERY:
+            return cached[2]
+        found = git_changes(p.dir)
+        self._changes[p.name] = (p.dir, now, found)
+        return found
 
     def launchers(self, p: lpcp.Project, settings: dict, ip: str | None) -> tuple[list[lpcp.Launcher], str | None]:
         """The project's launchers, asked again only when its ./dev, its address or its URL changes."""
@@ -235,7 +307,7 @@ class Monitor:
             launchers, launcher_error = ([], None) if gone else self.launchers(p, reg.settings, ip)
             row = Row(name, state, why, "down" if web else "up", ip, lpcp.site_url(p, reg.settings, ip),
                       containers=len(group), ids=[c.id for c in group], launchers=launchers,
-                      launcher_error=launcher_error, missing=gone)
+                      launcher_error=launcher_error, missing=gone, changes=None if gone else self.changes(p))
             if group:
                 row.cpu = sum(usage.get(c.id, (0.0, 0.0))[0] for c in group)
                 row.mem_gb = sum(usage.get(c.id, (0.0, 0.0))[1] for c in group) / 1e9

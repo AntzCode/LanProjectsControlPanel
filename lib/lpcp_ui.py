@@ -149,6 +149,38 @@ def project_shares(values: dict[str, float | None]) -> dict[str, float | None]:
     return {name: None if v is None else (v / total if total > 0 else 0.0) for name, v in values.items()}
 
 
+BROOM_COLOR = (0.82, 0.56, 0.02)        # amber: something to look at, not a fault
+
+
+def paint_broom(cr, size: float) -> None:
+    """A broom leaning left (uncommitted changes): a handle, a band and splayed bristles."""
+    cr.save()
+    cr.translate(size / 2, size / 2)
+    cr.rotate(math.pi / 5)                      # lean it
+    u = size / 16
+    cr.set_source_rgb(*BROOM_COLOR)
+    cr.set_line_cap(1)                          # round
+    cr.set_line_width(1.6 * u)
+    cr.move_to(0, -7.5 * u)                     # the handle
+    cr.line_to(0, -1 * u)
+    cr.stroke()
+    cr.rectangle(-2.2 * u, -1.5 * u, 4.4 * u, 2 * u)   # the band
+    cr.fill()
+    cr.move_to(-2.4 * u, 0.8 * u)               # the bristles
+    cr.line_to(2.4 * u, 0.8 * u)
+    cr.line_to(4.2 * u, 7.5 * u)
+    cr.line_to(-4.2 * u, 7.5 * u)
+    cr.close_path()
+    cr.fill()
+    cr.set_source_rgba(1, 1, 1, 0.55)           # a few gaps between bristles
+    cr.set_line_width(0.7 * u)
+    for x in (-1.6, 0, 1.6):
+        cr.move_to(x * u, 3 * u)
+        cr.line_to(x * 1.6 * u, 7.5 * u)
+        cr.stroke()
+    cr.restore()
+
+
 def paint_launcher(cr, kind: str, size: float, alpha: float = 1.0, hover: bool = False, menu: bool = False) -> None:
     """Draw a launcher's icon, `size` px across, on a cairo context at its top left corner. An unknown class
     is drawn as a tool. `hover` lightens the badge; `menu` adds a small white triangle at the bottom right
@@ -504,11 +536,20 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.remove.connect("clicked", lambda *_: panel.forget(name))
             self.remove.set_no_show_all(True)
             self.gone: str | None = None
+            # A broom beside the dot, only while git has changes not committed in the project's folder (the
+            # name moves right to make room, so those rows stand out).
+            self.broom = Gtk.DrawingArea()
+            self.broom.set_size_request(16, 16)
+            self.broom.set_valign(Gtk.Align.CENTER)
+            self.broom.connect("draw", lambda area, cr: paint_broom(cr, min(area.get_allocated_width(),
+                                                                            area.get_allocated_height())))
+            self.broom.set_no_show_all(True)
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             box.set_margin_start(4)
             box.set_margin_end(8)
             box.pack_start(self.dot, False, False, 0)
             box.pack_start(self.remove, False, False, 0)      # in the dot's place, for a missing project
+            box.pack_start(self.broom, False, False, 0)
             # The name opens the stack's stats window.
             name_box = Gtk.EventBox()
             name_box.add(self.label)
@@ -574,9 +615,18 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.remove.set_visible(bool(why))
             self.dot.set_visible(not why)
 
+        def set_changes(self, changes) -> None:
+            dirty = bool(changes and changes.files)
+            if dirty != self.broom.get_visible():
+                self.broom.set_visible(dirty)
+            tip = changes.describe() if dirty else None
+            if tip != self.broom.get_tooltip_text():
+                self.broom.set_tooltip_text(tip)
+
         def update(self, row: mon.Row, busy: str | None, stats: bool,
                    shares: tuple[float | None, float | None] = (None, None)) -> None:
             self.set_missing(row.missing)
+            self.set_changes(row.changes)
             self.set_launchers(row.launchers, row.state == "green" and not busy, row.launcher_error)
             self.dot.state, self.dot.busy = row.state, busy
             self.dot.queue_draw()
