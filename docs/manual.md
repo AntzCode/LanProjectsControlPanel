@@ -84,14 +84,16 @@ A project has to accept `--bind` first. See [Making a project compatible](#makin
 `./dev ui` opens a small window (450 px wide): a header for the computer, then one row per registered project:
 
 ```
-ripzee                                   CPU 4%   Mem 51%  [clear]
+ripzee                                (CPU) (MEM)  [+] [clear]
 ─────────────────────────────────────────────────────────────────
-●  nan                            12.3%   1.4 GB  [open]
-●  st                              0.8%   0.3 GB  [site] [data]
+●  nan                             [open]  (112) (1.4)
+●  st                       [site] [data]   (40) (3.2)
 ```
 
-- **The header** shows the computer's name and its overall CPU use (0-100% of the whole machine, every core
-  counted, unlike the rows) and memory use (RAM in use, as `free` counts it), read from `/proc` at each refresh.
+- **The header** shows the computer's name and two gauges: its overall CPU use (0-100% of the whole machine,
+  every core counted, unlike the rows) and memory use (RAM in use, as `free` counts it), read from `/proc` at
+  each refresh. Each gauge is an arc from 7 o'clock, clockwise over the top, to 5 o'clock, filled as far as
+  the use (half full points straight up). Hover over one for the exact percentage.
 - **Clear caches**: the button at the end of the header opens a menu of caches, each with what clearing it would
   free, measured when the menu opens:
 
@@ -123,11 +125,15 @@ ripzee                                   CPU 4%   Mem 51%  [clear]
   reason. The bin button removes it from `projects.toml` (and forgets its address) after an "Are you
   sure?" prompt. No files or containers are deleted (`./dev rm <name>` also removes its containers); the prompt says if any of its
   containers still run.
-- **CPU and memory** are summed over the project's running containers, as `docker stats` reports them (CPU in
-  percent of one core, memory in GB), and refresh every few seconds. A project's containers are the ones compose
+- **CPU and memory** are two gauges like the header's, summed over the project's running containers as
+  `docker stats` reports them, and refresh every few seconds. A gauge's arc is the project's share of what all
+  running LPCP projects use together: of three busy projects, the busiest has the longest arc, however much of
+  the computer they use. Inside each gauge is the project's own figure, without its unit: CPU in whole percent of
+  one core (so 112 is a little over one core), memory in GB to a tenth (whole GB from 100). Hover over a gauge
+  for the same with units and its share. A project with nothing running shows empty gauges. A project's containers are the ones compose
   started from its folder (or a folder inside it), so a stopped project can still show usage (its test
   containers, for example).
-- **Launchers**: round icons between the name and the CPU/memory figures, one per launcher the project lists
+- **Launchers**: round icons between the name and the CPU/memory gauges, one per launcher the project lists
   with `./dev config.launchers` (a JSON list of `{"app": ..., "title": ..., "class": ...}`, the default first;
   see the skill in `skills/lpcp-docker-projects`). The icon's color and glyph show what it opens, so you can
   tell them apart before reading the tooltip (the launcher's title):

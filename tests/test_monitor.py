@@ -410,6 +410,37 @@ class TrayAnchor(unittest.TestCase):
         self.assertEqual([lpcp_ui.SIDES[n] for n in range(4)], ["left", "right", "top", "bottom"])
 
 
+class Gauge(unittest.TestCase):
+    def test_arc_runs_from_7_to_5_oclock(self):
+        import math
+        import lpcp_ui
+
+        def clock(angle):       # cairo's angle (0 = 3 o'clock, clockwise) as the hour a clock hand points at
+            return round((math.degrees(angle) + 90) / 30) % 12 or 12
+
+        self.assertIsNone(lpcp_ui.gauge_arc(None))
+        self.assertIsNone(lpcp_ui.gauge_arc(0))
+        start, end = lpcp_ui.gauge_arc(1.0)
+        self.assertEqual((clock(start), clock(end)), (7, 5))
+        self.assertAlmostEqual(end - start, math.radians(300))              # clockwise over the top
+        self.assertEqual(clock(lpcp_ui.gauge_arc(0.5)[1]), 12)              # half is straight up
+        self.assertEqual(lpcp_ui.gauge_arc(2.5), lpcp_ui.gauge_arc(1.0))   # never past 5 o'clock
+
+    def test_figures(self):
+        import lpcp_ui
+        self.assertEqual(lpcp_ui.gauge_figures(112.3, 1.44), ("112", "1.4"))      # no units
+        self.assertEqual(lpcp_ui.gauge_figures(0.4, 0.04), ("0", "0.0"))
+        self.assertEqual(lpcp_ui.gauge_figures(1234.6, 23.96), ("1235", "24.0"))
+        self.assertEqual(lpcp_ui.gauge_figures(5.0, 99.96), ("5", "100"))         # whole GB from 100: 4 digits at most
+        self.assertEqual(lpcp_ui.gauge_figures(None, None), ("", ""))
+
+    def test_project_shares(self):
+        import lpcp_ui
+        shares = lpcp_ui.project_shares({"a": 150.0, "b": 50.0, "c": 0.0, "off": None})
+        self.assertEqual(shares, {"a": 0.75, "b": 0.25, "c": 0.0, "off": None})   # of all running projects
+        self.assertEqual(lpcp_ui.project_shares({"a": 0.0, "off": None}), {"a": 0.0, "off": None})   # all idle
+
+
 class LauncherIcons(unittest.TestCase):
     """Each launcher class has its own round icon (drawn with cairo, so no display is needed)."""
 

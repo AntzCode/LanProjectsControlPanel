@@ -38,7 +38,6 @@ CSS = b"""
   border-color: transparent; background: none; box-shadow: none;
 }
 .lpcp-name { font-weight: bold; }
-.lpcp-metric { font-feature-settings: "tnum"; }
 .lpcp-dim { opacity: 0.45; }
 .lpcp-note { opacity: 0.75; }
 .lpcp-host { font-weight: bold; }
@@ -55,6 +54,14 @@ CSS = b"""
 # ---- launcher icons: a round, coloured badge with a white glyph per class (lpcp.LAUNCHER_CLASSES)
 
 ICON_SIZE = 20          # px: a launcher icon's diameter
+# The header's CPU and memory gauges: an arc from 7 o'clock, clockwise over the top, to 5 o'clock (300 degrees).
+# Cairo's angles start at 3 o'clock and run clockwise: 7 o'clock is 120 degrees.
+GAUGE_SIZE = 32         # px: the header's gauges
+ROW_GAUGE_SIZE = 30     # px: a project row's: room for 4 digits
+GAUGE_START = math.radians(120)
+GAUGE_SWEEP = math.radians(300)
+# Each gauge in its series' colour in the stats window (light and dark steps), so CPU and memory read the same.
+GAUGE_COLORS = {"cpu": ("#257de0", "#338ced"), "mem": ("#6a4ce2", "#9887ef")}
 LAUNCHER_COLORS = {     # badge colours, chosen to differ from each other and from the status dot's green and red
     "web": (0.20, 0.52, 0.89), "mail": (0.91, 0.45, 0.18), "db": (0.55, 0.36, 0.78),
     "logs": (0.15, 0.61, 0.58), "config": (0.74, 0.60, 0.10), "tool": (0.42, 0.47, 0.53),
@@ -119,6 +126,27 @@ def _glyph_tool(cr):    # a wrench: a ring open at the far end (the jaw), on a h
 
 GLYPHS = {"web": _glyph_web, "mail": _glyph_mail, "db": _glyph_db, "logs": _glyph_logs,
           "config": _glyph_config, "tool": _glyph_tool}
+
+
+def gauge_arc(fraction: float | None) -> tuple[float, float] | None:
+    """The value arc's (start, end) angles for a share of 0..1; None when there's nothing to draw."""
+    if fraction is None or fraction <= 0:
+        return None
+    return GAUGE_START, GAUGE_START + GAUGE_SWEEP * min(fraction, 1.0)
+
+
+def gauge_figures(cpu: float | None, mem_gb: float | None) -> tuple[str, str]:
+    """A project row's figures inside its gauges, without units: CPU in whole percent of one core, memory in GB
+    to a tenth (whole GB from 100). Empty when nothing runs."""
+    cpu_text = "" if cpu is None else f"{cpu:.0f}"
+    mem_text = "" if mem_gb is None else f"{mem_gb:.1f}" if round(mem_gb, 1) < 100 else f"{mem_gb:.0f}"
+    return cpu_text, mem_text
+
+
+def project_shares(values: dict[str, float | None]) -> dict[str, float | None]:
+    """Each project's share (0..1) of what every running lpcp project uses together; None when it runs nothing."""
+    total = sum(v for v in values.values() if v)
+    return {name: None if v is None else (v / total if total > 0 else 0.0) for name, v in values.items()}
 
 
 def paint_launcher(cr, kind: str, size: float, alpha: float = 1.0, hover: bool = False, menu: bool = False) -> None:
@@ -254,6 +282,7 @@ def load_gtk():
         import gi
         gi.require_version("Gtk", "3.0")
         gi.require_version("Gdk", "3.0")
+        gi.require_version("PangoCairo", "1.0")
         from gi.repository import Gdk, Gio, GLib, Gtk
     except (ImportError, ValueError) as e:
         raise lpcp.LpcpError(f"the panel needs GTK 3 for Python ({e}). On Debian/Ubuntu: "
@@ -359,6 +388,69 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             cr.arc(w / 2, h / 2, min(w, h) / 2 - 1, 0, 2 * math.pi)
             cr.fill()
 
+    class Gauge(Gtk.DrawingArea):
+        """A share as an arc donut from 7 o'clock to 5 o'clock, with a short text inside (its name, or a figure);
+        the details are in the tooltip."""
+
+        def __init__(self, key: str, title: str, size: int = GAUGE_SIZE, text: str | None = None):
+            super().__init__()
+            self.key, self.size = key, size
+            self.text = key.upper() if text is None else text
+            self.fraction: float | None = None
+            self.set_size_request(size, size)
+            self.set_valign(Gtk.Align.CENTER)
+            self.get_accessible().set_name(title)
+            self.connect("draw", self.draw)
+
+        def set_value(self, fraction: float | None, tooltip: str, text: str | None = None) -> None:
+            """fraction: how far round the arc (0..1); None draws the empty track. text: what's inside, if it changes."""
+            if fraction != self.fraction or (text is not None and text != self.text):
+                self.fraction = fraction
+                self.text = self.text if text is None else text
+                self.queue_draw()
+            if tooltip != self.get_tooltip_text():
+                self.set_tooltip_text(tooltip)
+                self.get_accessible().set_description(tooltip)
+
+        def draw(self, area, cr):
+            w, h = self.get_allocated_width(), self.get_allocated_height()
+            fg = self.get_style_context().get_color(self.get_state_flags())
+            dark = 0.2126 * fg.red + 0.7152 * fg.green + 0.0722 * fg.blue > 0.5     # light text: a dark theme
+            line = 3.0 if self.size >= GAUGE_SIZE else 2.5
+            cx, cy, radius = w / 2, h / 2, min(w, h) / 2 - line / 2 - 0.5
+            cr.set_line_width(line)
+            cr.set_line_cap(1)                  # cairo.LINE_CAP_ROUND
+            cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.15)
+            cr.arc(cx, cy, radius, GAUGE_START, GAUGE_START + GAUGE_SWEEP)
+            cr.stroke()
+            arc = gauge_arc(self.fraction)
+            if arc:
+                color = Gdk.RGBA()
+                color.parse(GAUGE_COLORS[self.key][1 if dark else 0])
+                cr.set_source_rgba(color.red, color.green, color.blue, 1)
+                cr.arc(cx, cy, radius, *arc)
+                cr.stroke()
+            if not self.text:
+                return
+            from gi.repository import Pango, PangoCairo
+            layout = self.create_pango_layout(self.text)
+            font = self.get_style_context().get_font(self.get_state_flags()).copy()
+            font.set_weight(Pango.Weight.BOLD)
+            room = 2 * (radius - line / 2) - 1.5        # the hole's width, less a margin
+            # Figures: one size for every row, the largest that fits 4 digits, so 2, 112 and 1235 match.
+            figures = self.text[:1].isdigit()
+            for points in (7, 6.5, 6, 5.5, 5, 4.5) if figures else (6, 5.5):
+                font.set_size(int(points * Pango.SCALE))
+                layout.set_font_description(font)
+                layout.set_text("8888" if figures else self.text, -1)
+                if layout.get_pixel_extents()[1].width <= room:
+                    break
+            layout.set_text(self.text, -1)
+            _, ext = layout.get_pixel_extents()
+            cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.75)
+            cr.move_to(cx - ext.width / 2 - ext.x, cy - ext.height / 2 - ext.y)
+            PangoCairo.show_layout(cr, layout)
+
     class LaunchIcon(Gtk.Button):
         """A launcher: a round icon whose colour and glyph say what it opens (its class)."""
 
@@ -397,10 +489,8 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.label = Gtk.Label(label=name, xalign=0)
             self.label.set_ellipsize(3)        # Pango.EllipsizeMode.END
             self.label.get_style_context().add_class("lpcp-name")
-            self.cpu = Gtk.Label(xalign=1, width_chars=7)
-            self.mem = Gtk.Label(xalign=1, width_chars=8)
-            for metric in (self.cpu, self.mem):
-                metric.get_style_context().add_class("lpcp-metric")
+            self.cpu = Gauge("cpu", f"{name}'s CPU use", ROW_GAUGE_SIZE, text="")
+            self.mem = Gauge("mem", f"{name}'s memory use", ROW_GAUGE_SIZE, text="")
             self.panel, self.name = panel, name
             self.launch_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
             self.launch_buttons: list = []
@@ -428,8 +518,10 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             name_box.connect("leave-notify-event", lambda w, e: self.cursor(w, None))
             box.pack_start(name_box, True, True, 0)
             box.pack_start(self.launch_box, False, False, 0)     # left of the stats
-            box.pack_start(self.cpu, False, False, 0)
-            box.pack_start(self.mem, False, False, 0)
+            gauges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            gauges.pack_start(self.cpu, False, False, 0)
+            gauges.pack_start(self.mem, False, False, 0)
+            box.pack_start(gauges, False, False, 0)
             self.add(box)
 
         def set_launchers(self, launchers: list, running: bool, error: str | None) -> None:
@@ -482,7 +574,8 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.remove.set_visible(bool(why))
             self.dot.set_visible(not why)
 
-        def update(self, row: mon.Row, busy: str | None, stats: bool) -> None:
+        def update(self, row: mon.Row, busy: str | None, stats: bool,
+                   shares: tuple[float | None, float | None] = (None, None)) -> None:
             self.set_missing(row.missing)
             self.set_launchers(row.launchers, row.state == "green" and not busy, row.launcher_error)
             self.dot.state, self.dot.busy = row.state, busy
@@ -497,21 +590,23 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             self.label.set_tooltip_text("\n".join(x for x in (why, row.url, row.address and
                                                               f"address {row.address}",
                                                               "Click for its stats") if x))
-            if row.containers:
-                across = f"across its {row.containers} running container{'s' if row.containers != 1 else ''}"
-                self.cpu.set_tooltip_text(f"CPU use, added up {across}.\n100% = one full CPU core, so a busy "
-                                          "project can go above 100%.")
-                self.mem.set_tooltip_text(f"Memory (RAM) in use, added up {across}.\n"
-                                          "GB = 1,000,000,000 bytes.")
+            if not (stats or row.cpu is None):
+                return                          # a quick refresh: keep the last figures
+            # The arc: the project's share of what all running LPCP projects use; the tooltip: its own figures.
+            of_all = "of what LPCP's running projects use together"
+            across = f"across its {row.containers} running container{'s' if row.containers != 1 else ''}"
+            cpu_share, mem_share = shares
+            cpu_text, mem_text = gauge_figures(row.cpu, row.mem_gb)
+            if row.cpu is None:
+                self.cpu.set_value(None, "CPU: nothing of this project is running", "")
             else:
-                self.cpu.set_tooltip_text("CPU use: nothing of this project is running")
-                self.mem.set_tooltip_text("Memory (RAM) in use: nothing of this project is running")
-            if stats or row.cpu is None:
-                for label, text in ((self.cpu, None if row.cpu is None else f"{row.cpu:.1f}%"),
-                                    (self.mem, None if row.mem_gb is None else f"{row.mem_gb:.1f} GB")):
-                    label.set_text(text or "-")
-                    context = label.get_style_context()
-                    (context.remove_class if text else context.add_class)("lpcp-dim")
+                self.cpu.set_value(cpu_share, f"CPU: {row.cpu:.1f}%, {100 * (cpu_share or 0):.0f}% {of_all}\n"
+                                              f"Added up {across}. 100% = one full CPU core.", cpu_text)
+            if row.mem_gb is None:
+                self.mem.set_value(None, "Memory: nothing of this project is running", "")
+            else:
+                self.mem.set_value(mem_share, f"Memory: {row.mem_gb:.2f} GB, {100 * (mem_share or 0):.0f}% {of_all}\n"
+                                              f"RAM in use, added up {across}. GB = 1,000,000,000 bytes.", mem_text)
 
     class Tray:
         """The tray icon (XApp): left click shows or hides the window, right click opens a small menu."""
@@ -600,12 +695,9 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             host.set_ellipsize(3)               # Pango.EllipsizeMode.END
             host.get_style_context().add_class("lpcp-host")
             host.set_tooltip_text("This computer")
-            self.host_cpu = Gtk.Label(label="CPU -", xalign=1, width_chars=9)
-            self.host_cpu.set_tooltip_text("CPU use of the whole computer.\n100% = every core fully busy.")
-            self.host_mem = Gtk.Label(label="Mem -", xalign=1, width_chars=9)
-            self.host_mem.set_tooltip_text("Memory (RAM) in use on the whole computer, as `free` counts it.")
-            for metric in (self.host_cpu, self.host_mem):
-                metric.get_style_context().add_class("lpcp-metric")
+            self.host_cpu = Gauge("cpu", "CPU use of the whole computer")
+            self.host_mem = Gauge("mem", "Memory (RAM) in use on the whole computer")
+            self.show_usage(None, None)
             clean = Gtk.Button.new_from_icon_name("edit-clear-all-symbolic", Gtk.IconSize.BUTTON)
             clean.set_relief(Gtk.ReliefStyle.NONE)
             clean.set_focus_on_click(False)
@@ -623,16 +715,24 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
             header.set_margin_start(6)
             header.set_margin_end(4)
             header.pack_start(host, True, True, 0)
-            header.pack_start(self.host_cpu, False, False, 0)
-            header.pack_start(self.host_mem, False, False, 0)
+            gauges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            gauges.pack_start(self.host_cpu, False, False, 0)
+            gauges.pack_start(self.host_mem, False, False, 0)
+            header.pack_start(gauges, False, False, 0)
             header.pack_start(add, False, False, 0)
             header.pack_start(clean, False, False, 0)
             return header
 
         def update_header(self) -> None:
-            cpu, mem = self.usage.read()
-            self.host_cpu.set_text("CPU -" if cpu is None else f"CPU {cpu:.0f}%")
-            self.host_mem.set_text("Mem -" if mem is None else f"Mem {mem:.0f}%")
+            self.show_usage(*self.usage.read())
+
+        def show_usage(self, cpu: float | None, mem: float | None) -> None:
+            self.host_cpu.set_value(None if cpu is None else cpu / 100,
+                                    f"CPU use of the whole computer: {'not read yet' if cpu is None else f'{cpu:.0f}%'}"
+                                    "\n100% = every core fully busy.")
+            self.host_mem.set_value(None if mem is None else mem / 100,
+                                    f"Memory (RAM) in use on the whole computer: "
+                                    f"{'not read yet' if mem is None else f'{mem:.0f}%'}\nAs `free` counts it.")
 
         def caches_menu(self, button) -> None:
             """The clear-caches button: a menu of the caches, their sizes filled in as they are measured."""
@@ -929,8 +1029,10 @@ def build_classes(Gdk, Gio, GLib, Gtk) -> None:
                 self.resize(max(WIDTH, self.get_size()[0]), 1)   # shrink to fit when rows go away
             self.current = {r.name: r for r in snapshot.rows}
             self.update_header()
+            cpu = project_shares({r.name: r.cpu for r in snapshot.rows})
+            mem = project_shares({r.name: r.mem_gb for r in snapshot.rows})
             for r in snapshot.rows:
-                self.rows[r.name].update(r, self.actions.busy.get(r.name), snapshot.stats)
+                self.rows[r.name].update(r, self.actions.busy.get(r.name), snapshot.stats, (cpu[r.name], mem[r.name]))
             self.set_note(snapshot.error)
             pending = getattr(self, "start_when_listed", None)
             if pending and pending in self.current:     # a project just created with "Start it" ticked
